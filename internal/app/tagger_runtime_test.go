@@ -112,3 +112,87 @@ func TestTaggerCallOptions(t *testing.T) {
 		t.Fatalf("options = %d, want none for reasoning models", len(options))
 	}
 }
+
+func newTestTaggerRuntimeWithSwitcher(t *testing.T, poolSize int) (*taggerRuntimeManager, context.CancelFunc) {
+	t.Helper()
+	db := testutil.SetupTagTestDB(t)
+	if err := db.AutoMigrate(&llmmodel.ClinicLLMModel{}, &llmmodel.ClinicLLMPolicyItem{}); err != nil {
+		t.Fatalf("migrate llm models: %v", err)
+	}
+	raw := testutil.RawDB(t, db)
+
+	tagSvc := taggingservice.NewRecordTagService(raw)
+	if _, err := tagSvc.SeedDefault(); err != nil {
+		t.Fatalf("seed default tag: %v", err)
+	}
+	if err := tagSvc.SeedCatalog(); err != nil {
+		t.Fatalf("seed catalog: %v", err)
+	}
+	if err := tagSvc.Load(); err != nil {
+		t.Fatalf("load tags: %v", err)
+	}
+
+	llmSvc := llmservice.NewManager(raw)
+	model, err := llmSvc.CreateModel(llmservice.CreateModelInput{
+		Name:    "primary",
+		APIKey:  "key",
+		BaseURL: "https://example.com/v1",
+		Model:   "test-model",
+	})
+	if err != nil {
+		t.Fatalf("create model: %v", err)
+	}
+	if err := llmSvc.ReplacePolicy(llmservice.ConsumerTagger, []uint{model.ID}); err != nil {
+		t.Fatalf("replace policy: %v", err)
+	}
+
+	manager := newTaggerRuntimeManager(
+		taggingservice.NewRecordTagger(nil, raw, tagSvc),
+		tagSvc,
+	)
+	switcher, err := llmSvc.SetConsumer(llmservice.ConsumerTagger, manager)
+	if err != nil {
+		t.Fatalf("set consumer: %v", err)
+	}
+	manager.SetSwitcher(switcher)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	manager.Initialize(ctx, configservice.RuntimeSettings{TaggerAgentPoolSize: poolSize})
+	return manager, cancel
+}
+
+func TestTaggerSettingsRebuildOnlyOnPoolSizeChange(t *testing.T) {
+	manager, cancel := newTestTaggerRuntimeWithSwitcher(t, 2)
+	defer cancel()
+
+	if manager.applied == nil || manager.applied.workers != 2 {
+		t.Fatalf("initial generation = %#v, want 2 workers", manager.applied)
+	}
+	initial := manager.applied
+
+	// Unrelated runtime settings must not reset the active sessions.
+	manager.ActivateSettings(configservice.RuntimeSettings{
+		TaggerAgentPoolSize:         2,
+		LLMModelHealthCheckInterval: time.Minute,
+	})
+	time.Sleep(300 * time.Millisecond)
+	if manager.applied != initial {
+		t.Fatal("tagger generation was rebuilt for an unrelated settings change")
+	}
+
+	// A pool-size change rebuilds the generation with the new worker count.
+	manager.ActivateSettings(configservice.RuntimeSettings{TaggerAgentPoolSize: 3})
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		manager.mu.Lock()
+		applied := manager.applied
+		manager.mu.Unlock()
+		if applied != initial && applied != nil && applied.workers == 3 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("generation was not rebuilt for a pool-size change: %#v", applied)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}

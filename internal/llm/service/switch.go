@@ -111,7 +111,8 @@ func (s *Switcher) apply(ctx context.Context) {
 		return
 	}
 
-	immediate := !s.applied || s.active == nil || s.manager.HealthOf(s.active.ModelID).Status == HealthDown
+	active, applied := s.snapshotState()
+	immediate := !applied || active == nil || s.manager.HealthOf(active.ModelID).Status == HealthDown
 	prepared, buildErr := s.prepare(target, models)
 	if buildErr != nil {
 		log.Printf("llm pool: %s cannot build a generation for model %s: %v", s.consumer, targetName(target), buildErr)
@@ -197,6 +198,17 @@ func (s *Switcher) drain(ctx context.Context) bool {
 			return true
 		}
 	}
+}
+
+// snapshotState returns the active target and whether one was ever applied.
+func (s *Switcher) snapshotState() (*Target, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.active == nil {
+		return nil, s.applied
+	}
+	value := *s.active
+	return &value, s.applied
 }
 
 func (s *Switcher) isApplied(target *Target) bool {

@@ -51,7 +51,9 @@ func (m *taggerRuntimeManager) SetSwitcher(switcher *llmservice.Switcher) {
 // before requests are served. A model that cannot be built is logged and left
 // retryable; it must not prevent the backend from starting.
 func (m *taggerRuntimeManager) Initialize(ctx context.Context, settings configservice.RuntimeSettings) {
-	m.ActivateSettings(settings)
+	m.mu.Lock()
+	m.settings = settings
+	m.mu.Unlock()
 	m.switcher.Start(ctx)
 }
 
@@ -64,13 +66,17 @@ func (m *taggerRuntimeManager) PrepareSettings(settings configservice.RuntimeSet
 	return nil
 }
 
-// ActivateSettings stores committed settings and rebuilds the generation with
-// the same model. The rebuild is graceful, like any other planned switch.
+// ActivateSettings stores committed settings and rebuilds the generation when
+// the tagger-wide pool size changed. Other settings must not reset the tagger
+// sessions. The rebuild is graceful, like any other planned switch.
 func (m *taggerRuntimeManager) ActivateSettings(settings configservice.RuntimeSettings) {
 	m.mu.Lock()
+	poolSizeChanged := m.settings.TaggerAgentPoolSize != settings.TaggerAgentPoolSize
 	m.settings = settings
 	m.mu.Unlock()
-	m.switcher.Rebuild()
+	if poolSizeChanged {
+		m.switcher.Rebuild()
+	}
 }
 
 // Prepare builds a generation for target without changing the active one. A
