@@ -34,12 +34,8 @@ an error.
 {
   "SYNC_POLL_INTERVAL": "10s",
   "STAFF_VERSION": "0",
-  "TAGGER_LLM_API_KEY": "",
-  "TAGGER_LLM_BASE_URL": "",
-  "TAGGER_LLM_MODEL": "",
   "TAGGER_AGENT_POOL_SIZE": "4",
-  "TAGGER_CONTEXT_TOKENS": "32000",
-  "TAGGER_TIMEOUT": "30s",
+  "LLM_MODEL_HEALTH_CHECK_INTERVAL": "1m",
   "RECORD_ACTION_WINDOW": "5m",
   "RECORD_PHOTO_MAX_COUNT": "9",
   "RECORD_PHOTO_MAX_SIZE_BYTES": "10485760",
@@ -58,6 +54,10 @@ an error.
 During the first upgrade that introduces an item, a non-empty legacy
 environment value with the same name may initialize that missing row. Once the
 row exists, the database is authoritative and the environment value is ignored.
+The removed tagger keys `TAGGER_LLM_API_KEY`, `TAGGER_LLM_BASE_URL`,
+`TAGGER_LLM_MODEL`, `TAGGER_CONTEXT_TOKENS`, and `TAGGER_TIMEOUT` are still
+accepted in the file and ignored, so an existing deployment file keeps starting;
+delete them when convenient.
 Changes made through `/api/admin/config` apply after a successful save.
 Operations already in progress may finish with their previous settings. Browser
 tabs refresh their sync interval periodically.
@@ -78,21 +78,17 @@ tabs refresh their sync interval periodically.
 | `MESSAGE_GATEWAY_ACCOUNT` | `qq` | Account segment used for service-date reminder delivery. |
 | `MESSAGE_GATEWAY_ACCOUNT_TOKEN` | empty | Optional write-only gateway `client_token`; never returned by the API. Required while reminders are enabled and must match the selected account. |
 | `MESSAGE_GATEWAY_TIMEOUT` | `5s` | Positive Go duration used as one reminder gateway request timeout. |
-| `TAGGER_LLM_API_KEY` | empty | Optional write-only key for the in-process tagger. Its value is never returned by the API. |
-| `TAGGER_LLM_BASE_URL` | empty | OpenAI-compatible endpoint; required when the API key is non-empty. |
-| `TAGGER_LLM_MODEL` | empty | Model ID; required when the API key is non-empty. |
 | `TAGGER_AGENT_POOL_SIZE` | `4` | Long-lived models and sessions per tag set. Minimum `1`. |
-| `TAGGER_CONTEXT_TOKENS` | `32000` | Session reset threshold. Must be positive. |
-| `TAGGER_TIMEOUT` | `30s` | Positive per-call and pool-wait timeout. |
+| `LLM_MODEL_HEALTH_CHECK_INTERVAL` | `1m` | Model connectivity check period. At least `10s`; the next check uses a changed value. |
 
 These names are reserved: their `value_type`, required flag, write-only flag,
-role level, and value validation are enforced by the config service. The tagger
-settings `TAGGER_LLM_API_KEY`, `TAGGER_LLM_BASE_URL`, `TAGGER_LLM_MODEL`,
-`TAGGER_AGENT_POOL_SIZE`, `TAGGER_CONTEXT_TOKENS`, and `TAGGER_TIMEOUT`, plus
-the gateway settings `MESSAGE_GATEWAY_URL`, `MESSAGE_GATEWAY_ACCOUNT`,
-`MESSAGE_GATEWAY_ACCOUNT_TOKEN`, and `MESSAGE_GATEWAY_TIMEOUT`, are accessible
-only to `superadmin`. The remaining reserved settings are accessible to
-`admin`. They are seeded into the `system`, `record`, and `reminder` groups.
+role level, and value validation are enforced by the config service.
+`TAGGER_AGENT_POOL_SIZE`, `LLM_MODEL_HEALTH_CHECK_INTERVAL`, the gateway
+settings `MESSAGE_GATEWAY_URL`, `MESSAGE_GATEWAY_ACCOUNT`,
+`MESSAGE_GATEWAY_ACCOUNT_TOKEN`, and `MESSAGE_GATEWAY_TIMEOUT`, and the DingTalk
+transport and credential settings are accessible only to `superadmin`. The
+remaining reserved settings are accessible to `admin`. They are seeded into the
+`system`, `record`, `reminder`, `dingtalk`, and `llm` groups.
 `MAINTAINER_QQ_IDS` is not part of this backend catalog; it remains a
 `clinic-health-monitor` environment setting.
 
@@ -136,26 +132,38 @@ Both limits apply to the next request immediately after a successful save.
 
 ### Tagger agent
 
-The tagger runs in-process with Eino. It keeps `TAGGER_AGENT_POOL_SIZE`
-long-lived chat models per tag set, one pool for record tags and one for
-liquid-metal tags. Each model owns a session preloaded with the system prompt.
-Requests are dispatched to an idle session. A session is reset back to its
-system prompt when its context reaches `TAGGER_CONTEXT_TOKENS`; the chat model
-is reused. Tagging is disabled while the database-managed
-`TAGGER_LLM_API_KEY` config item is empty.
+The tagger runs in-process with Eino against the LLM model pool. Model
+credentials, endpoints, context budgets, timeouts, and reasoning effort are
+managed per model through `/api/admin/llm` (documented in
+[API.md](API.md)); the tagger orders the models it may use through its
+`tagger` policy. The first policy model whose last connectivity check is not
+`down` is used, and an empty policy disables tagging. `TAGGER_AGENT_POOL_SIZE`
+long-lived chat models are kept per tag set, one pool for record tags and one
+for liquid-metal tags. Each model owns a session preloaded with the system
+prompt; a session is reset when its context reaches the model's
+`context_window`.
 
-The API key is a write-only config item, so the admin API never returns its
-stored value. All tagger settings shown above are database-managed and can be
-changed through the system settings page. A successful save builds a complete
-candidate tagger generation before the database commit and atomically swaps it
-in afterwards. In-flight calls finish on the previous generation. Pool-size
-increases start new work immediately; decreases let excess in-flight calls
-finish while preventing additional old-limit concurrency.
+A model's `timeout_seconds` bounds both one provider call and waiting for an
+idle session. The API key is never returned by the API and is stored with the
+model. `LLM_MODEL_HEALTH_CHECK_INTERVAL` controls how often the backend probes
+every configured model with a minimal chat completion; the settings page also
+offers an immediate check. Health is process-local and starts as `unknown`
+after a restart.
 
-Changing the API key, endpoint, model, timeout, or context limit rebuilds both
-tagger pools without restarting the backend. The backend does not verify
-provider connectivity during save, so an incorrectly secured key can still
-produce request-time provider errors.
+Switching models is planned before it is applied. The backend builds the
+candidate generation first, then swaps it in after in-flight tag jobs finish,
+so no job is cancelled and a failed build leaves the working generation in
+place. When the active model's health check fails, the switch to the next
+healthy policy model happens immediately. A recovered higher-priority model
+switches back under the same graceful rule, waiting up to one minute for
+in-flight work before switching anyway. Pool-size increases start new work
+immediately; decreases let excess in-flight calls finish while preventing
+additional old-limit concurrency.
+
+On the first startup after upgrading, the removed `TAGGER_LLM_*` settings are
+converted into one model and a `tagger` policy when the model pool is still
+empty, and the superseded config items are deleted. If models are already
+configured, the legacy settings are only deleted.
 
 Prompt caching is provider-dependent. The system prompt is a stable prefix for
 each session, so providers with prefix caching can reuse it across calls.

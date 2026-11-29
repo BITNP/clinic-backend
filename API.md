@@ -1071,8 +1071,7 @@ The backend seeds and reserves `SYNC_POLL_INTERVAL`, `STAFF_VERSION`,
 `SERVICE_DATE_COMPLETION_REMINDER_TEMPLATE`,
 `MESSAGE_GATEWAY_URL`, `MESSAGE_GATEWAY_ACCOUNT`,
 `MESSAGE_GATEWAY_ACCOUNT_TOKEN`, `MESSAGE_GATEWAY_TIMEOUT`,
-`TAGGER_LLM_API_KEY`, `TAGGER_LLM_BASE_URL`, `TAGGER_LLM_MODEL`,
-`TAGGER_AGENT_POOL_SIZE`, `TAGGER_CONTEXT_TOKENS`, `TAGGER_TIMEOUT`,
+`TAGGER_AGENT_POOL_SIZE`, `LLM_MODEL_HEALTH_CHECK_INTERVAL`,
 `DINGTALK_NOTIFY_ENABLED`, `DINGTALK_BASE_URL`, `DINGTALK_APP_CODE`,
 `DINGTALK_APP_KEY`, `DINGTALK_APP_SECRET`, `DINGTALK_TIMEOUT`,
 `DINGTALK_REMINDER_LEAD_TIME`, `DINGTALK_REMINDER_POLL_INTERVAL`,
@@ -1086,9 +1085,8 @@ The backend seeds and reserves `SYNC_POLL_INTERVAL`, `STAFF_VERSION`,
 `DINGTALK_TEMPLATE_NO_SHOW_NO_BAN` is used when the record campus's no-show ban
 policy is disabled. Their types, required flags, write-only flags,
 and role levels are fixed and their values receive key-specific validation.
-`TAGGER_LLM_API_KEY`,
-`TAGGER_LLM_BASE_URL`, `TAGGER_LLM_MODEL`, `TAGGER_AGENT_POOL_SIZE`,
-`TAGGER_CONTEXT_TOKENS`, `TAGGER_TIMEOUT`, `MESSAGE_GATEWAY_URL`,
+`TAGGER_AGENT_POOL_SIZE`,
+`LLM_MODEL_HEALTH_CHECK_INTERVAL`, `MESSAGE_GATEWAY_URL`,
 `MESSAGE_GATEWAY_ACCOUNT`, `MESSAGE_GATEWAY_ACCOUNT_TOKEN`, and
 `MESSAGE_GATEWAY_TIMEOUT` are `superadmin` items. DingTalk enablement,
 credentials, transport, redirect, and polling items are also `superadmin`;
@@ -1097,12 +1095,12 @@ notification content, lead time, organization fields, and templates are
 from the external
 `runtime_settings.json` file beside `.env`; environment variables with these
 names may only initialize a missing item during migration and are ignored once
-the row exists. `TAGGER_LLM_API_KEY`, `MESSAGE_GATEWAY_ACCOUNT_TOKEN`, and
-`DINGTALK_APP_SECRET` are optional and write-only: their values are never
-returned by the API. All successful saves apply without restarting the backend;
-tagger changes atomically replace the active pool generation, DingTalk changes
-atomically replace the prepared message-center client, and reminder delivery
-reads new gateway settings on its next send. Both service-date reminder
+the row exists. `MESSAGE_GATEWAY_ACCOUNT_TOKEN` and `DINGTALK_APP_SECRET` are optional and
+write-only: their values are never returned by the API. All successful saves
+apply without restarting the backend; tagger pool-size changes gracefully
+replace the active generation, DingTalk changes atomically replace the prepared
+message-center client, and reminder delivery reads new gateway settings on its
+next send. Both service-date reminder
 templates support `Date`, `StartTime`, `Room`, `PendingCount`, and `LeadTime`.
 `SERVICE_DATE_REMINDER_TEMPLATE` controls the pre-shift approval reminder, while
 `SERVICE_DATE_COMPLETION_REMINDER_TEMPLATE` controls the post-shift reminder
@@ -3576,5 +3574,6 @@ deployment setting. Settings that affect API behavior are noted inline above:
 `CLINIC_API_KEY`, `CLINIC_TIMEZONE`, `STAFF_VERSION`, `SYNC_POLL_INTERVAL`,
 `RECORD_ACTION_WINDOW`, `RECORD_PHOTO_MAX_COUNT`,
 `RECORD_PHOTO_MAX_SIZE_BYTES`, the service-date reminder settings,
-`MESSAGE_GATEWAY_*`, the `TAGGER_*` settings, `SESSION_*`, `CAS_*`, and
-`KEYCLOAK_*`.
+`MESSAGE_GATEWAY_*`, `TAGGER_AGENT_POOL_SIZE`,
+`LLM_MODEL_HEALTH_CHECK_INTERVAL`, the `/api/admin/llm` model pool, `SESSION_*`,
+`CAS_*`, and `KEYCLOAK_*`.
