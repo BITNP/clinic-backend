@@ -98,6 +98,11 @@ func Run() {
 		log.Fatalf("load runtime configuration: %v", err)
 	}
 	configSvc.SetJournalService(journalSvc)
+	// One-time move of the removed TAGGER_LLM_* settings into the model pool.
+	if err := migrateLegacyTaggerSettings(configSvc, llmSvc, rawDB); err != nil {
+		closeDatabase(db)
+		log.Fatalf("migrate legacy tagger settings: %v", err)
+	}
 	runtimeSettings := configSvc.Current()
 	dingtalkRuntime := newDingTalkRuntimeManager(serviceDateLoc)
 	if err := dingtalkRuntime.Initialize(runtimeSettings); err != nil {

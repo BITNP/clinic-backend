@@ -8,7 +8,6 @@ import (
 )
 
 var redactedConfigNames = map[string]bool{
-	"TAGGER_LLM_API_KEY":            true,
 	"MESSAGE_GATEWAY_ACCOUNT_TOKEN": true,
 }
 
