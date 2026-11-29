@@ -3269,7 +3269,7 @@ automatically with the architecture hint.
 | --- | --- | --- |
 | Linux x86_64 | `linux-gnu` | `multimeter-x86_64-unknown-linux-gnu` |
 | Linux x86_64 with `musl` or `alpine` UA marker | `linux-musl` | `multimeter-x86_64-unknown-linux-musl` |
-| Windows x86_64 | `windows-x86` | `multimeter-x86_64-pc-windows-msvc.exe` |
+| Windows x86_64 | `windows-x86` | `multimeter-x86_64-pc-windows-msvc-no-static-dxc.exe`, falling back to `multimeter-x86_64-pc-windows-msvc.exe` |
 | Windows ARM64 | `windows-arm` | `multimeter-aarch64-pc-windows-msvc.exe` |
 | Other platforms or architectures | `mismatch` | None |
 
@@ -3281,9 +3281,11 @@ architecture marker. ARM Linux, ChromeOS, Android, macOS, and other unsupported
 platforms are also classified as `mismatch`.
 
 Current Linux release assets are executable files rather than archives. The
-selected Windows x86_64 asset is the self-contained static-DXC build; the
-smaller `-no-static-dxc` variant is not selected automatically because GPU
-compute testing depends on a runtime shader compiler.
+Windows x86_64 endpoint prefers the smaller `-no-static-dxc` build so the
+browser can choose between WebGPU and downloading `dxcompiler.dll`. If that
+asset is not present, it falls back to the self-contained static-DXC build.
+Windows ARM64 builds do not include static DXC and require either WebGPU or an
+ARM64 `dxcompiler.dll` at runtime.
 
 **Response `200 OK`**
 

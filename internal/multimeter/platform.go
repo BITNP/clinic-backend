@@ -14,19 +14,19 @@ const (
 	PlatformMismatch   Platform = "mismatch"
 )
 
-var executableFiles = map[Platform]string{
-	PlatformLinuxGNU:   "multimeter-x86_64-unknown-linux-gnu",
-	PlatformLinuxMusl:  "multimeter-x86_64-unknown-linux-musl",
-	PlatformWindowsX86: "multimeter-x86_64-pc-windows-msvc.exe",
-	PlatformWindowsARM: "multimeter-aarch64-pc-windows-msvc.exe",
+var executableCandidates = map[Platform][]string{
+	PlatformLinuxGNU:  {"multimeter/latest/multimeter-x86_64-unknown-linux-gnu"},
+	PlatformLinuxMusl: {"multimeter/latest/multimeter-x86_64-unknown-linux-musl"},
+	PlatformWindowsX86: {
+		"multimeter/latest/multimeter-x86_64-pc-windows-msvc-no-static-dxc.exe",
+		"multimeter/latest/multimeter-x86_64-pc-windows-msvc.exe",
+	},
+	PlatformWindowsARM: {"multimeter/latest/multimeter-aarch64-pc-windows-msvc.exe"},
 }
 
-func executableKey(platform Platform) (string, bool) {
-	filename, ok := executableFiles[platform]
-	if !ok {
-		return "", false
-	}
-	return "multimeter/latest/" + filename, true
+func executableKeys(platform Platform) ([]string, bool) {
+	keys, ok := executableCandidates[platform]
+	return keys, ok
 }
 
 type architecture string

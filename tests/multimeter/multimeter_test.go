@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 
 	"clinic-backend/internal/app"
@@ -24,6 +25,8 @@ const (
 type fakeDownloadStorage struct {
 	headCalls int
 	headKey   string
+	headKeys  []string
+	missing   map[string]bool
 	headErr   error
 	calls     int
 	key       string
@@ -33,8 +36,12 @@ type fakeDownloadStorage struct {
 func (f *fakeDownloadStorage) Head(_ context.Context, key string) (storage.ObjectMetadata, error) {
 	f.headCalls++
 	f.headKey = key
+	f.headKeys = append(f.headKeys, key)
 	if f.headErr != nil {
 		return storage.ObjectMetadata{}, f.headErr
+	}
+	if f.missing[key] {
+		return storage.ObjectMetadata{}, storage.ErrObjectNotFound
 	}
 	return storage.ObjectMetadata{Size: 1}, nil
 }
@@ -104,7 +111,7 @@ func TestDownloadClassifiesUserAgentAndReturnsLink(t *testing.T) {
 			name:         "windows x64",
 			userAgent:    windowsChromeUA,
 			wantPlatform: multimeter.PlatformWindowsX86,
-			wantKey:      "multimeter/latest/multimeter-x86_64-pc-windows-msvc.exe",
+			wantKey:      "multimeter/latest/multimeter-x86_64-pc-windows-msvc-no-static-dxc.exe",
 		},
 		{
 			name:         "windows arm user agent",
@@ -286,6 +293,69 @@ func TestDownloadUnavailableWhenObjectCannotBeRead(t *testing.T) {
 	downloadStorage := &fakeDownloadStorage{headErr: errors.New("access denied")}
 	handler := multimeter.NewHandler(downloadStorage)
 	recorder := doDownloadRequest(t, handler, linuxChromeUA, "", "")
+	if recorder.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503, got %d: %s", recorder.Code, recorder.Body.String())
+	}
+	if downloadStorage.headCalls != 1 {
+		t.Fatalf("head calls = %d, want 1", downloadStorage.headCalls)
+	}
+	if downloadStorage.calls != 0 {
+		t.Fatalf("signer calls = %d, want 0", downloadStorage.calls)
+	}
+}
+
+func TestDownloadFallsBackToBundledWindowsExecutable(t *testing.T) {
+	noStaticKey := "multimeter/latest/multimeter-x86_64-pc-windows-msvc-no-static-dxc.exe"
+	bundledKey := "multimeter/latest/multimeter-x86_64-pc-windows-msvc.exe"
+	downloadStorage := &fakeDownloadStorage{missing: map[string]bool{noStaticKey: true}}
+	recorder := doDownloadRequest(t, multimeter.NewHandler(downloadStorage), windowsChromeUA, "", "")
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", recorder.Code, recorder.Body.String())
+	}
+
+	var response struct {
+		Platform    multimeter.Platform `json:"platform"`
+		DownloadURL *string             `json:"downloadUrl"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if response.Platform != multimeter.PlatformWindowsX86 {
+		t.Fatalf("platform = %q, want %q", response.Platform, multimeter.PlatformWindowsX86)
+	}
+	if response.DownloadURL == nil || !strings.Contains(*response.DownloadURL, bundledKey) {
+		t.Fatalf("downloadUrl = %v, want key %q", response.DownloadURL, bundledKey)
+	}
+	if downloadStorage.headCalls != 2 {
+		t.Fatalf("head calls = %d, want 2", downloadStorage.headCalls)
+	}
+	if downloadStorage.headKeys[0] != noStaticKey || downloadStorage.headKeys[1] != bundledKey {
+		t.Fatalf("head keys = %v, want [%q %q]", downloadStorage.headKeys, noStaticKey, bundledKey)
+	}
+	if downloadStorage.calls != 1 || downloadStorage.key != bundledKey {
+		t.Fatalf("signer = (%d, %q), want (1, %q)", downloadStorage.calls, downloadStorage.key, bundledKey)
+	}
+}
+
+func TestDownloadWindowsFailsWhenAllCandidatesAreMissing(t *testing.T) {
+	noStaticKey := "multimeter/latest/multimeter-x86_64-pc-windows-msvc-no-static-dxc.exe"
+	bundledKey := "multimeter/latest/multimeter-x86_64-pc-windows-msvc.exe"
+	downloadStorage := &fakeDownloadStorage{missing: map[string]bool{noStaticKey: true, bundledKey: true}}
+	recorder := doDownloadRequest(t, multimeter.NewHandler(downloadStorage), windowsChromeUA, "", "")
+	if recorder.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503, got %d: %s", recorder.Code, recorder.Body.String())
+	}
+	if downloadStorage.headCalls != 2 {
+		t.Fatalf("head calls = %d, want 2", downloadStorage.headCalls)
+	}
+	if downloadStorage.calls != 0 {
+		t.Fatalf("signer calls = %d, want 0", downloadStorage.calls)
+	}
+}
+
+func TestDownloadWindowsDoesNotFallbackOnStorageError(t *testing.T) {
+	downloadStorage := &fakeDownloadStorage{headErr: errors.New("access denied")}
+	recorder := doDownloadRequest(t, multimeter.NewHandler(downloadStorage), windowsChromeUA, "", "")
 	if recorder.Code != http.StatusServiceUnavailable {
 		t.Fatalf("expected 503, got %d: %s", recorder.Code, recorder.Body.String())
 	}

@@ -2,6 +2,7 @@ package multimeter
 
 import (
 	"context"
+	"errors"
 	"net/http"
 
 	"clinic-backend/internal/storage"
@@ -42,13 +43,14 @@ func (h *Handler) Download(c *gin.Context) {
 		c.GetHeader("Sec-CH-UA-Platform"),
 		c.GetHeader("Sec-CH-UA-Arch"),
 	)
-	key, ok := executableKey(platform)
+	keys, ok := executableKeys(platform)
 	if !ok {
 		c.JSON(http.StatusOK, downloadResponse{Platform: platform})
 		return
 	}
 
-	if _, err := h.storage.Head(c.Request.Context(), key); err != nil {
+	key, err := h.firstAvailableKey(c.Request.Context(), keys)
+	if err != nil {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "multimeter download is unavailable"})
 		return
 	}
@@ -63,4 +65,15 @@ func (h *Handler) Download(c *gin.Context) {
 		Platform:    platform,
 		DownloadURL: &signed.URL,
 	})
+}
+
+func (h *Handler) firstAvailableKey(ctx context.Context, keys []string) (string, error) {
+	for _, key := range keys {
+		if _, err := h.storage.Head(ctx, key); err == nil {
+			return key, nil
+		} else if !errors.Is(err, storage.ErrObjectNotFound) {
+			return "", err
+		}
+	}
+	return "", storage.ErrObjectNotFound
 }
