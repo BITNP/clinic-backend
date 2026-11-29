@@ -20,7 +20,10 @@ type ChatModelConfig struct {
 	APIKey  string
 	BaseURL string
 	Model   string
-	Timeout time.Duration
+	// ReasoningEffort is "low", "medium", "high", or empty to use the
+	// provider default.
+	ReasoningEffort string
+	Timeout         time.Duration
 }
 
 func (c ChatModelConfig) validate() error {
@@ -36,7 +39,27 @@ func (c ChatModelConfig) validate() error {
 	if c.Timeout < 0 {
 		return fmt.Errorf("agent: model timeout must not be negative")
 	}
+	if _, err := c.reasoningEffortLevel(); err != nil {
+		return err
+	}
 	return nil
+}
+
+// reasoningEffortLevel maps the configuration value onto the Eino level. An
+// empty value keeps the provider default and is omitted from the request.
+func (c ChatModelConfig) reasoningEffortLevel() (einoopenai.ReasoningEffortLevel, error) {
+	switch strings.ToLower(strings.TrimSpace(c.ReasoningEffort)) {
+	case "":
+		return "", nil
+	case "low":
+		return einoopenai.ReasoningEffortLevelLow, nil
+	case "medium":
+		return einoopenai.ReasoningEffortLevelMedium, nil
+	case "high":
+		return einoopenai.ReasoningEffortLevelHigh, nil
+	default:
+		return "", fmt.Errorf("agent: model reasoning effort must be low, medium, or high")
+	}
 }
 
 // NewChatModel builds one Eino OpenAI-compatible chat model with a dedicated
@@ -44,6 +67,10 @@ func (c ChatModelConfig) validate() error {
 // conversation or a connection pool.
 func NewChatModel(ctx context.Context, cfg ChatModelConfig) (model.BaseChatModel, error) {
 	if err := cfg.validate(); err != nil {
+		return nil, err
+	}
+	reasoningEffort, err := cfg.reasoningEffortLevel()
+	if err != nil {
 		return nil, err
 	}
 
@@ -62,10 +89,11 @@ func NewChatModel(ctx context.Context, cfg ChatModelConfig) (model.BaseChatModel
 	}
 
 	chat, err := einoopenai.NewChatModel(ctx, &einoopenai.ChatModelConfig{
-		APIKey:     strings.TrimSpace(cfg.APIKey),
-		BaseURL:    strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/"),
-		Model:      strings.TrimSpace(cfg.Model),
-		HTTPClient: client,
+		APIKey:          strings.TrimSpace(cfg.APIKey),
+		BaseURL:         strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/"),
+		Model:           strings.TrimSpace(cfg.Model),
+		ReasoningEffort: reasoningEffort,
+		HTTPClient:      client,
 		ResponseFormat: &einoopenai.ChatCompletionResponseFormat{
 			Type: einoopenai.ChatCompletionResponseFormatTypeJSONObject,
 		},

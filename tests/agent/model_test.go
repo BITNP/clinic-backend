@@ -71,6 +71,70 @@ func TestCheckConnectionSucceeds(t *testing.T) {
 	}
 }
 
+func TestCheckConnectionSendsReasoningEffort(t *testing.T) {
+	cases := []struct {
+		name   string
+		effort string
+		want   string
+	}{
+		{name: "unset", effort: "", want: ""},
+		{name: "low", effort: "low", want: "low"},
+		{name: "high with whitespace", effort: " HIGH ", want: "high"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var received *string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body struct {
+					ReasoningEffort *string `json:"reasoning_effort"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					t.Errorf("decode request: %v", err)
+				}
+				received = body.ReasoningEffort
+				w.Header().Set("Content-Type", "application/json")
+				if _, err := io.WriteString(w, chatCompletionResponse); err != nil {
+					t.Errorf("write response: %v", err)
+				}
+			}))
+			defer server.Close()
+
+			err := agent.CheckConnection(context.Background(), agent.ChatModelConfig{
+				APIKey:          "test-key",
+				BaseURL:         server.URL,
+				Model:           "test-model",
+				ReasoningEffort: tc.effort,
+				Timeout:         5 * time.Second,
+			})
+			if err != nil {
+				t.Fatalf("check connection: %v", err)
+			}
+			if tc.want == "" {
+				if received != nil {
+					t.Errorf("reasoning_effort = %q, want omitted", *received)
+				}
+				return
+			}
+			if received == nil || *received != tc.want {
+				t.Errorf("reasoning_effort = %v, want %q", received, tc.want)
+			}
+		})
+	}
+}
+
+func TestCheckConnectionRejectsInvalidReasoningEffort(t *testing.T) {
+	err := agent.CheckConnection(context.Background(), agent.ChatModelConfig{
+		APIKey:          "test-key",
+		BaseURL:         "http://localhost",
+		Model:           "test-model",
+		ReasoningEffort: "extreme",
+	})
+	if err == nil || !strings.Contains(err.Error(), "reasoning effort") {
+		t.Fatalf("error = %v, want reasoning effort validation", err)
+	}
+}
+
 func TestCheckConnectionReportsProviderError(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":{"message":"invalid api key"}}`, http.StatusUnauthorized)
