@@ -72,6 +72,16 @@ func hasAdminAccess(role StaffRole) bool {
 	return role == RoleAdmin || role == RoleSuperAdmin
 }
 
+// RequireSuperAdmin aborts with 403 unless the request has superadmin access.
+func RequireSuperAdmin(c *gin.Context) {
+	role, ok := ContextRole(c)
+	if !ok || role != RoleSuperAdmin {
+		c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "forbidden"})
+		return
+	}
+	c.Next()
+}
+
 func hasStaffAccess(role StaffRole) bool {
 	return role == RoleStaff || hasAdminAccess(role)
 }

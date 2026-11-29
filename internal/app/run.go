@@ -22,6 +22,8 @@ import (
 	"clinic-backend/internal/journal"
 	journalhandler "clinic-backend/internal/journal/handler"
 	"clinic-backend/internal/legacy"
+	llmhandler "clinic-backend/internal/llm/handler"
+	llmservice "clinic-backend/internal/llm/service"
 	"clinic-backend/internal/message"
 	"clinic-backend/internal/message/napcat"
 	"clinic-backend/internal/multimeter"
@@ -76,6 +78,7 @@ func Run() {
 	}
 
 	db, rawDB := openDatabase()
+	llmSvc := llmservice.NewManager(rawDB)
 	journalSvc := journal.NewService(rawDB)
 	journalH := journalhandler.NewHandler(journalSvc)
 	configSvc := configservice.NewConfigService(rawDB)
@@ -216,6 +219,7 @@ func Run() {
 	staffSvc := staffservice.NewStaffService(rawDB)
 	staffH := staffhandler.NewStaffHandler(staffSvc)
 	configH := confighandler.NewConfigHandler(configSvc)
+	llmH := llmhandler.NewHandler(llmSvc)
 
 	sessionTTL := envDuration("SESSION_TTL", 336*time.Hour)
 	sessionSvc := authservice.NewSessionService(sqlDB, sessionTTL)
@@ -297,6 +301,7 @@ func Run() {
 		UserTicketBanH: userTicketBanH,
 		RoomH:          roomH,
 		ConfigH:        configH,
+		LLMH:           llmH,
 		JournalH:       journalH,
 		StaffH:         staffH,
 		WorkScheduleH:  workScheduleH,

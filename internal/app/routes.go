@@ -7,6 +7,7 @@ import (
 	confighandler "clinic-backend/internal/config/handler"
 	journalhandler "clinic-backend/internal/journal/handler"
 	"clinic-backend/internal/legacy"
+	llmhandler "clinic-backend/internal/llm/handler"
 	"clinic-backend/internal/multimeter"
 	recordhandler "clinic-backend/internal/record/handler"
 	roomhandler "clinic-backend/internal/room/handler"
@@ -26,6 +27,7 @@ type RouterConfig struct {
 	UserTicketBanH *recordhandler.UserTicketBanHandler
 	RoomH          *roomhandler.RoomHandler
 	ConfigH        *confighandler.ConfigHandler
+	LLMH           *llmhandler.Handler
 	JournalH       *journalhandler.Handler
 	StaffH         *staffhandler.StaffHandler
 	WorkScheduleH  *schedulinghandler.WorkScheduleHandler
@@ -53,6 +55,7 @@ func NewRouter(cfg RouterConfig) *gin.Engine {
 		userTicketBanH: cfg.UserTicketBanH,
 		roomH:          cfg.RoomH,
 		configH:        cfg.ConfigH,
+		llmH:           cfg.LLMH,
 		journalH:       cfg.JournalH,
 		staffH:         cfg.StaffH,
 		workScheduleH:  cfg.WorkScheduleH,
@@ -79,6 +82,7 @@ type routeHandlers struct {
 	userTicketBanH *recordhandler.UserTicketBanHandler
 	roomH          *roomhandler.RoomHandler
 	configH        *confighandler.ConfigHandler
+	llmH           *llmhandler.Handler
 	journalH       *journalhandler.Handler
 	staffH         *staffhandler.StaffHandler
 	workScheduleH  *schedulinghandler.WorkScheduleHandler
@@ -215,6 +219,19 @@ func (h routeHandlers) router() *gin.Engine {
 		config.POST("/items", h.configH.CreateItem)
 		config.PUT("/items/:id", h.configH.UpdateItem)
 		config.DELETE("/items/:id", h.configH.DeleteItem)
+	}
+
+	// ── Admin: LLM model pool ─────────────────────────────────────────────
+	// Model credentials and consumer policies are superadmin-only.
+	llm := r.Group("/api/admin/llm")
+	llm.Use(h.adminAuth, authhandler.RequireSuperAdmin)
+	{
+		llm.GET("/pool", h.llmH.GetPool)
+		llm.POST("/models", h.llmH.CreateModel)
+		llm.PUT("/models/:id", h.llmH.UpdateModel)
+		llm.DELETE("/models/:id", h.llmH.DeleteModel)
+		llm.POST("/models/:id/check", h.llmH.CheckModel)
+		llm.PUT("/policies/:consumer", h.llmH.ReplacePolicy)
 	}
 
 	// ── Admin: Business Journal ───────────────────────────────────────────

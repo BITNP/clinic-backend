@@ -1365,6 +1365,199 @@ curl -X DELETE "$BASE/api/admin/config/items/10" \
   -b cookies.txt -H "X-CSRF-Token: $CSRF"
 ```
 
+## Admin: LLM model pool
+
+All model pool endpoints require `superadmin`. They store the OpenAI-compatible
+models used by in-process agents and the ordered policy that decides which
+model each consumer uses.
+
+Model object:
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `id` | integer | Model id. |
+| `name` | string | Unique display name, max 128 characters. |
+| `base_url` | string | HTTP(S) endpoint of an OpenAI-compatible API, max 512 characters. |
+| `model` | string | Provider model id, max 128 characters. |
+| `reasoning_effort` | string or null | `low`, `medium`, or `high`. `null` uses the provider default. |
+| `context_window` | integer or null | Session context budget in tokens, 1 to 1000000. `null` uses 32000. |
+| `timeout_seconds` | integer or null | Per-request timeout in seconds, 1 to 86400. `null` uses 30. |
+| `api_key_set` | boolean | Whether an API key is stored. The key itself is never returned. |
+| `health` | object | Last observed connectivity; see below. |
+
+Health object:
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `status` | string | `up`, `down`, or `unknown`. |
+| `checked_at` | string or null | RFC 3339 time of the last successful or failed probe. |
+| `error` | string | Provider error summary when `status` is `down`, omitted otherwise. |
+
+Health is runtime state. It is reset to `unknown` when the backend restarts or a
+model's configuration changes, and is refreshed by the backend health worker
+every `LLM_MODEL_HEALTH_CHECK_INTERVAL` and by explicit checks.
+
+Policy object:
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `consumer` | string | Consumer name. Currently only `tagger`. |
+| `model_ids` | integer array | Models in priority order. |
+| `active_model_id` | integer or null | Model currently selected for the consumer. |
+
+A consumer uses the first policy model whose health is not `down`. When every
+policy model is `down`, it keeps using the first model so a recovered provider
+is retried. An empty policy disables the consumer. A model change is applied
+gracefully: the new generation is built first and swapped in after in-flight
+work finishes. When the active model is `down`, the switch happens immediately.
+Work already running is never cancelled.
+
+### `GET /api/admin/llm/pool`
+
+**Description:** Returns every configured model with its connectivity state and
+every consumer policy.
+
+**Response `200 OK`**
+
+```json
+{
+  "models": [
+    {
+      "id": 1,
+      "name": "primary",
+      "base_url": "https://ai.example/v1",
+      "model": "qwen3.8-flash",
+      "reasoning_effort": null,
+      "context_window": null,
+      "timeout_seconds": null,
+      "api_key_set": true,
+      "health": {"status": "up", "checked_at": "2026-11-29T12:00:00Z"}
+    }
+  ],
+  "policies": [{"consumer": "tagger", "model_ids": [1], "active_model_id": 1}]
+}
+```
+
+**Error responses:** `401`, `403`.
+
+**curl**
+
+```bash
+curl "$BASE/api/admin/llm/pool" -b cookies.txt
+```
+
+### `POST /api/admin/llm/models`
+
+**Description:** Creates a model. `name` must be unique. The API key is stored
+but never returned; it is redacted from responses and not included in change
+journal entries.
+
+**Request body**
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `name` | string | yes | Unique display name, max 128 characters. |
+| `api_key` | string | yes | Provider API key. |
+| `base_url` | string | yes | HTTP(S) OpenAI-compatible endpoint, max 512 characters. |
+| `model` | string | yes | Provider model id, max 128 characters. |
+| `reasoning_effort` | string or null | no | `low`, `medium`, or `high`. |
+| `context_window` | integer or null | no | Context budget in tokens. |
+| `timeout_seconds` | integer or null | no | Request timeout in seconds. |
+
+**Response `201 Created`** — model object with `health.status` `unknown`.
+
+**Error responses:** `400` (invalid field), `401`, `403`, `409` (name already
+taken).
+
+**curl**
+
+```bash
+curl -X POST "$BASE/api/admin/llm/models" \
+  -b cookies.txt -H "X-CSRF-Token: $CSRF" \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"primary","api_key":"sk-...","base_url":"https://ai.example/v1","model":"qwen3.8-flash"}'
+```
+
+### `PUT /api/admin/llm/models/{id}`
+
+**Description:** Replaces the editable fields of a model. `api_key` is the only
+optional field in the body: omit it to keep the stored key, or send `""` to
+clear it. A successful update resets the model's health to `unknown` and
+re-evaluates consumer policies.
+
+**Request body** — same fields as creation.
+
+**Response `200 OK`** — updated model object.
+
+**Error responses:** `400`, `401`, `403`, `404`, `409` (name already taken).
+
+**curl**
+
+```bash
+curl -X PUT "$BASE/api/admin/llm/models/1" \
+  -b cookies.txt -H "X-CSRF-Token: $CSRF" \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"primary","base_url":"https://ai.example/v1","model":"qwen3.8-flash","reasoning_effort":"low","context_window":64000,"timeout_seconds":45}'
+```
+
+### `DELETE /api/admin/llm/models/{id}`
+
+**Description:** Deletes a model. A model still listed in a policy cannot be
+deleted; remove it from the policy first.
+
+**Response `204 No Content`**
+
+**Error responses:** `401`, `403`, `404`, `409` (model is used by a policy).
+
+**curl**
+
+```bash
+curl -X DELETE "$BASE/api/admin/llm/models/1" \
+  -b cookies.txt -H "X-CSRF-Token: $CSRF"
+```
+
+### `POST /api/admin/llm/models/{id}/check`
+
+**Description:** Probes one model now with a minimal chat completion and stores
+the result. The request waits for the provider up to the model timeout.
+
+**Response `200 OK`** — health object.
+
+**Error responses:** `401`, `403`, `404`.
+
+**curl**
+
+```bash
+curl -X POST "$BASE/api/admin/llm/models/1/check" \
+  -b cookies.txt -H "X-CSRF-Token: $CSRF"
+```
+
+### `PUT /api/admin/llm/policies/{consumer}`
+
+**Description:** Replaces a consumer's ordered policy. Model ids must exist,
+must not repeat, and are applied in array order. An empty array disables the
+consumer. The switch follows the graceful or immediate rules described above.
+
+**Request body**
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `model_ids` | integer array | yes | Ordered model ids; may be empty. |
+
+**Response `200 OK`** — policy object.
+
+**Error responses:** `400` (duplicate or missing id), `401`, `403`, `404`
+(unknown consumer or model), `409` (model deleted concurrently).
+
+**curl**
+
+```bash
+curl -X PUT "$BASE/api/admin/llm/policies/tagger" \
+  -b cookies.txt -H "X-CSRF-Token: $CSRF" \
+  -H 'Content-Type: application/json' \
+  -d '{"model_ids":[1,2]}'
+```
+
 ## Admin: business journal
 
 The journal is an append-only business history. Successful record staff
