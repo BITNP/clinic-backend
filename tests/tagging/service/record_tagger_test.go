@@ -659,3 +659,38 @@ func TestRecordTagger_NoModelSkipsLiquidMetal(t *testing.T) {
 		t.Errorf("liquid_metal_status = %d, want unknown", got.LiquidMetalStatusIndex)
 	}
 }
+
+func TestRecordTagger_ActiveJobsTracksProcessedWork(t *testing.T) {
+	db, tagSvc := seedTaggerTags(t)
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	agent := &fakeTagAgent{tagFn: func(string) (tagger.Result, error) {
+		started <- struct{}{}
+		<-release
+		return tagger.Result{Name: taggingservice.DefaultRecordTagTitle}, nil
+	}}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	tagger := taggingservice.NewRecordTagger(agent, testutil.RawDB(t, db), tagSvc)
+	go tagger.Run(ctx)
+
+	tagger.Enqueue(1, "fan noise", "", "")
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("tag job did not start")
+	}
+	if got := tagger.ActiveJobs(); got != 1 {
+		t.Fatalf("active jobs = %d, want 1", got)
+	}
+
+	close(release)
+	deadline := time.Now().Add(2 * time.Second)
+	for tagger.ActiveJobs() != 0 {
+		if time.Now().After(deadline) {
+			t.Fatalf("active jobs = %d, want 0", tagger.ActiveJobs())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}

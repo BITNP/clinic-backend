@@ -69,6 +69,11 @@ func (s *Switcher) Rebuild() {
 	s.Reevaluate()
 }
 
+// Resolve returns the model the consumer policy selects right now.
+func (s *Switcher) Resolve() (*Target, error) {
+	return s.manager.ResolveTarget(s.consumer)
+}
+
 // Current returns a copy of the model the consumer was last switched to.
 func (s *Switcher) Current() *Target {
 	s.mu.Lock()

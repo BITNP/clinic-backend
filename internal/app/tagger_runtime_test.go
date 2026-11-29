@@ -1,139 +1,114 @@
 package app
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
 
 	configservice "clinic-backend/internal/config/service"
+	llmmodel "clinic-backend/internal/llm/model"
+	llmservice "clinic-backend/internal/llm/service"
 	taggingservice "clinic-backend/internal/tagging/service"
 	"clinic-backend/internal/testutil"
+
+	"github.com/cloudwego/eino/components/model"
 )
 
-func TestTaggerConfigFromRuntime(t *testing.T) {
-	base := configservice.RuntimeSettings{
-		TaggerAgentPoolSize: 4,
-		TaggerContextTokens: 32000,
-		TaggerTimeout:       30 * time.Second,
+func newTestTaggerRuntime(t *testing.T) *taggerRuntimeManager {
+	t.Helper()
+	db := testutil.SetupTagTestDB(t)
+	tagSvc := taggingservice.NewRecordTagService(testutil.RawDB(t, db))
+	if _, err := tagSvc.SeedDefault(); err != nil {
+		t.Fatalf("seed default tag: %v", err)
 	}
-
-	tests := []struct {
-		name    string
-		update  func(*configservice.RuntimeSettings)
-		wantErr string
-	}{
-		{
-			name: "disabled",
-		},
-		{
-			name: "enabled",
-			update: func(settings *configservice.RuntimeSettings) {
-				settings.TaggerLLMAPIKey = " key "
-				settings.TaggerLLMBaseURL = " https://ai.example/v1/ "
-				settings.TaggerLLMModel = " model "
-			},
-		},
-		{
-			name: "missing base URL",
-			update: func(settings *configservice.RuntimeSettings) {
-				settings.TaggerLLMAPIKey = "key"
-				settings.TaggerLLMModel = "model"
-			},
-			wantErr: "TAGGER_LLM_BASE_URL",
-		},
-		{
-			name: "missing model",
-			update: func(settings *configservice.RuntimeSettings) {
-				settings.TaggerLLMAPIKey = "key"
-				settings.TaggerLLMBaseURL = "https://ai.example/v1"
-			},
-			wantErr: "TAGGER_LLM_MODEL",
-		},
-		{
-			name: "invalid base URL",
-			update: func(settings *configservice.RuntimeSettings) {
-				settings.TaggerLLMAPIKey = "key"
-				settings.TaggerLLMBaseURL = "ai.example/v1"
-				settings.TaggerLLMModel = "model"
-			},
-			wantErr: "TAGGER_LLM_BASE_URL",
-		},
-		{
-			name: "invalid pool size",
-			update: func(settings *configservice.RuntimeSettings) {
-				settings.TaggerAgentPoolSize = 0
-			},
-			wantErr: "TAGGER_AGENT_POOL_SIZE",
-		},
+	if err := tagSvc.SeedCatalog(); err != nil {
+		t.Fatalf("seed catalog: %v", err)
 	}
+	if err := tagSvc.Load(); err != nil {
+		t.Fatalf("load tags: %v", err)
+	}
+	recordTagger := taggingservice.NewRecordTagger(nil, testutil.RawDB(t, db), tagSvc)
+	return newTaggerRuntimeManager(recordTagger, tagSvc)
+}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			settings := base
-			if tt.update != nil {
-				tt.update(&settings)
-			}
-			config, err := taggerConfigFromRuntime(settings)
-			if tt.wantErr != "" {
-				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
-					t.Fatalf("error = %v, want %q", err, tt.wantErr)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("taggerConfigFromRuntime() error = %v", err)
-			}
-			if tt.name == "enabled" {
-				if !config.Enabled || config.APIKey != "key" || config.BaseURL != "https://ai.example/v1" || config.Model != "model" {
-					t.Errorf("config = %+v", config)
-				}
-			}
-		})
+func testTaggerTarget(modelID uint) *llmservice.Target {
+	return &llmservice.Target{
+		ModelID:       modelID,
+		Name:          "primary",
+		APIKey:        "key",
+		BaseURL:       "https://example.com/v1",
+		Model:         "test-model",
+		ContextWindow: 16000,
+		Timeout:       10 * time.Second,
 	}
 }
 
-func TestTaggerRuntimeManagerRebuildsGeneration(t *testing.T) {
-	db := testutil.SetupTagTestDB(t)
-	rawDB := testutil.RawDB(t, db)
-	tagSvc := taggingservice.NewRecordTagService(rawDB)
-	if _, err := tagSvc.SeedDefault(); err != nil {
-		t.Fatal(err)
+func TestTaggerRuntimeBuildsAndActivatesTarget(t *testing.T) {
+	manager := newTestTaggerRuntime(t)
+	manager.settings = configservice.RuntimeSettings{TaggerAgentPoolSize: 2}
+
+	target := testTaggerTarget(7)
+	if err := manager.Prepare(target); err != nil {
+		t.Fatalf("prepare target: %v", err)
 	}
-	if err := tagSvc.SeedCatalog(); err != nil {
-		t.Fatal(err)
+	manager.Activate()
+
+	if manager.applied == nil || manager.applied.target == nil {
+		t.Fatal("no generation was applied")
 	}
-	if err := tagSvc.Load(); err != nil {
-		t.Fatal(err)
+	if got := manager.applied.target.ModelID; got != 7 {
+		t.Errorf("applied model = %d, want 7", got)
+	}
+	if got := manager.applied.workers; got != 2 {
+		t.Errorf("applied workers = %d, want 2", got)
+	}
+	if manager.prepared != nil {
+		t.Error("prepared generation was not consumed")
+	}
+	if got := manager.InFlight(); got != 0 {
+		t.Errorf("in-flight jobs = %d, want 0", got)
 	}
 
-	recordTagger := taggingservice.NewRecordTagger(nil, rawDB, tagSvc)
-	manager := newTaggerRuntimeManager(recordTagger, tagSvc)
-	settings := configservice.RuntimeSettings{
-		TaggerAgentPoolSize: 2,
-		TaggerContextTokens: 16000,
-		TaggerTimeout:       10 * time.Second,
+	if err := manager.Prepare(nil); err != nil {
+		t.Fatalf("prepare disabled: %v", err)
 	}
-	if err := manager.Initialize(settings); err != nil {
-		t.Fatalf("initialize disabled tagger: %v", err)
+	manager.Activate()
+	if manager.applied == nil || manager.applied.target != nil {
+		t.Fatal("tagger was not disabled")
+	}
+	if _, err := manager.record.Tag(context.Background(), "text"); err == nil ||
+		!strings.Contains(err.Error(), "no tag agent") {
+		t.Fatalf("tag error = %v, want no tag agent", err)
+	}
+}
+
+func TestTaggerRuntimePrepareValidation(t *testing.T) {
+	manager := newTestTaggerRuntime(t)
+	manager.settings = configservice.RuntimeSettings{TaggerAgentPoolSize: 0}
+
+	if err := manager.Prepare(testTaggerTarget(1)); err == nil ||
+		!strings.Contains(err.Error(), "TAGGER_AGENT_POOL_SIZE") {
+		t.Fatalf("prepare error = %v, want pool size error", err)
 	}
 
-	settings.TaggerLLMAPIKey = "key"
-	settings.TaggerLLMBaseURL = "https://ai.example/v1"
-	settings.TaggerLLMModel = "model"
-	settings.TaggerAgentPoolSize = 4
-	if err := manager.Prepare(settings); err != nil {
-		t.Fatalf("prepare enabled tagger: %v", err)
+	if err := manager.PrepareSettings(configservice.RuntimeSettings{TaggerAgentPoolSize: 0}); err == nil {
+		t.Fatal("PrepareSettings accepted a zero pool size")
 	}
-	manager.mu.Lock()
-	if manager.pending == nil || manager.pending.workers != 4 || manager.pending.recordAgent == nil {
-		t.Fatalf("pending generation = %+v", manager.pending)
+	if err := manager.PrepareSettings(configservice.RuntimeSettings{TaggerAgentPoolSize: 1}); err != nil {
+		t.Fatalf("PrepareSettings rejected a valid pool size: %v", err)
 	}
-	manager.mu.Unlock()
+}
 
-	manager.Activate(settings)
-	manager.mu.Lock()
-	defer manager.mu.Unlock()
-	if !manager.active.Enabled || manager.active.PoolSize != 4 || manager.pending != nil {
-		t.Fatalf("active generation = %+v, pending = %+v", manager.active, manager.pending)
+func TestTaggerCallOptions(t *testing.T) {
+	plain := model.GetCommonOptions(nil, taggerCallOptions(testTaggerTarget(1))...)
+	if plain.Temperature == nil || *plain.Temperature != 0 {
+		t.Fatalf("temperature = %v, want 0 for ordinary models", plain.Temperature)
+	}
+
+	reasoning := testTaggerTarget(1)
+	reasoning.ReasoningEffort = llmmodel.ReasoningEffortHigh
+	if options := taggerCallOptions(reasoning); len(options) != 0 {
+		t.Fatalf("options = %d, want none for reasoning models", len(options))
 	}
 }

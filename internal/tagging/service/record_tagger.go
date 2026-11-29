@@ -6,6 +6,7 @@ import (
 	"log"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"clinic-backend/internal/agent/tagger"
 	"clinic-backend/internal/changes"
@@ -38,6 +39,7 @@ type RecordTagger struct {
 	syncSvc     *changes.SyncService
 	jobs        chan recordTagJob
 	workerLimit *dynamicLimiter
+	activeJobs  atomic.Int64
 }
 
 // NewRecordTagger builds a record tagger worker. tagAgent performs the actual
@@ -180,13 +182,23 @@ func (s *RecordTagger) Run(ctx context.Context) {
 				return
 			}
 			wg.Add(1)
+			s.activeJobs.Add(1)
 			go func() {
 				defer wg.Done()
+				defer s.activeJobs.Add(-1)
 				defer s.workerLimit.Release()
 				s.process(ctx, job)
 			}()
 		}
 	}
+}
+
+// ActiveJobs returns the number of queued jobs currently being processed.
+func (s *RecordTagger) ActiveJobs() int {
+	if s == nil {
+		return 0
+	}
+	return int(s.activeJobs.Load())
 }
 
 func (s *RecordTagger) process(ctx context.Context, job recordTagJob) {

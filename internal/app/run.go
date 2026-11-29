@@ -46,6 +46,9 @@ const (
 
 // Run initializes the backend and serves requests until shutdown.
 func Run() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
 	storageSvc, err := LoadStorageService(os.Getenv)
 	if err != nil {
 		log.Fatalf("storage configuration: %v", err)
@@ -173,20 +176,26 @@ func Run() {
 	recordTagger := taggingservice.NewRecordTagger(nil, rawDB, recordTagSvc)
 	recordTagger.SetSyncService(syncSvc)
 	taggerRuntime := newTaggerRuntimeManager(recordTagger, recordTagSvc)
-	if err := taggerRuntime.Initialize(runtimeSettings); err != nil {
-		log.Fatalf("initialize tagger runtime: %v", err)
+	taggerSwitcher, err := llmSvc.SetConsumer(llmservice.ConsumerTagger, taggerRuntime)
+	if err != nil {
+		log.Fatalf("register tagger model consumer: %v", err)
 	}
+	taggerRuntime.SetSwitcher(taggerSwitcher)
+	taggerRuntime.Initialize(ctx, runtimeSettings)
+	go llmSvc.Run(ctx, func() time.Duration {
+		return configSvc.Current().LLMModelHealthCheckInterval
+	})
 	configSvc.SetRuntimeValidator(func(settings configservice.RuntimeSettings) error {
 		if _, err := LoadServiceDateReminderConfig(settings); err != nil {
 			return err
 		}
-		if err := taggerRuntime.Prepare(settings); err != nil {
+		if err := taggerRuntime.PrepareSettings(settings); err != nil {
 			return err
 		}
 		return dingtalkRuntime.Prepare(settings)
 	})
 	configSvc.SetRuntimeApplyHook(func(settings configservice.RuntimeSettings) {
-		taggerRuntime.Activate(settings)
+		taggerRuntime.ActivateSettings(settings)
 		dingtalkRuntime.Activate(settings)
 	})
 
@@ -319,9 +328,6 @@ func Run() {
 		PhotoH:         photoH,
 		MultimeterH:    multimeterH,
 	})
-
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 
 	var reminderDone <-chan struct{}
 	{

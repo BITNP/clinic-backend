@@ -4,136 +4,147 @@ import (
 	"context"
 	"fmt"
 	"log"
-	"net/url"
-	"strings"
 	"sync"
-	"time"
 
 	"clinic-backend/internal/agent"
 	"clinic-backend/internal/agent/tagger"
 	configservice "clinic-backend/internal/config/service"
+	llmservice "clinic-backend/internal/llm/service"
 	taggingservice "clinic-backend/internal/tagging/service"
+
+	"github.com/cloudwego/eino/components/model"
 )
 
-type taggerRuntimeConfig struct {
-	Enabled       bool
-	APIKey        string
-	BaseURL       string
-	Model         string
-	PoolSize      int
-	ContextTokens int
-	Timeout       time.Duration
-}
-
-type preparedTaggerGeneration struct {
-	config      taggerRuntimeConfig
+// taggerGeneration is one built set of tagger pools for a resolved model.
+type taggerGeneration struct {
+	target      *llmservice.Target
 	recordAgent taggingservice.TagAgent
 	liquidMetal *taggingservice.LiquidMetalTagger
 	workers     int
 }
 
+// taggerRuntimeManager keeps the record tagger on the model selected by the
+// tagger policy. It implements llmservice.Consumer: Prepare builds a candidate
+// generation, Activate swaps it in, and InFlight lets the switcher wait for
+// running work before a graceful switch.
 type taggerRuntimeManager struct {
-	mu          sync.Mutex
-	record      *taggingservice.RecordTagger
-	tagSvc      *taggingservice.RecordTagService
-	active      taggerRuntimeConfig
-	pending     *preparedTaggerGeneration
-	initialized bool
+	record   *taggingservice.RecordTagger
+	tagSvc   *taggingservice.RecordTagService
+	switcher *llmservice.Switcher
+
+	mu       sync.Mutex
+	settings configservice.RuntimeSettings
+	prepared *taggerGeneration
+	applied  *taggerGeneration
 }
 
 func newTaggerRuntimeManager(record *taggingservice.RecordTagger, tagSvc *taggingservice.RecordTagService) *taggerRuntimeManager {
 	return &taggerRuntimeManager{record: record, tagSvc: tagSvc}
 }
 
-func (m *taggerRuntimeManager) Initialize(settings configservice.RuntimeSettings) error {
-	config, err := taggerConfigFromRuntime(settings)
-	if err != nil {
-		return err
-	}
-	generation, err := m.build(config)
-	if err != nil {
-		return err
-	}
+// SetSwitcher connects the manager to the policy switcher that drives it.
+func (m *taggerRuntimeManager) SetSwitcher(switcher *llmservice.Switcher) {
+	m.switcher = switcher
+}
 
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.applyLocked(generation)
+// Initialize stores the committed settings and applies the current policy
+// before requests are served. A model that cannot be built is logged and left
+// retryable; it must not prevent the backend from starting.
+func (m *taggerRuntimeManager) Initialize(ctx context.Context, settings configservice.RuntimeSettings) {
+	m.ActivateSettings(settings)
+	m.switcher.Start(ctx)
+}
+
+// PrepareSettings validates the tagger-wide settings that remain after the
+// model configuration moved into the pool.
+func (m *taggerRuntimeManager) PrepareSettings(settings configservice.RuntimeSettings) error {
+	if settings.TaggerAgentPoolSize < 1 {
+		return fmt.Errorf("TAGGER_AGENT_POOL_SIZE must be at least 1")
+	}
 	return nil
 }
 
-// Prepare validates and builds a candidate generation without changing the
-// active pools. ConfigService calls it before committing a runtime update.
-func (m *taggerRuntimeManager) Prepare(settings configservice.RuntimeSettings) error {
-	config, err := taggerConfigFromRuntime(settings)
-	if err != nil {
-		return err
-	}
-
+// ActivateSettings stores committed settings and rebuilds the generation with
+// the same model. The rebuild is graceful, like any other planned switch.
+func (m *taggerRuntimeManager) ActivateSettings(settings configservice.RuntimeSettings) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.initialized && config == m.active {
-		m.pending = nil
-		return nil
-	}
+	m.settings = settings
+	m.mu.Unlock()
+	m.switcher.Rebuild()
+}
 
-	generation, err := m.build(config)
+// Prepare builds a generation for target without changing the active one. A
+// nil target disables the tagger.
+func (m *taggerRuntimeManager) Prepare(target *llmservice.Target) error {
+	m.mu.Lock()
+	settings := m.settings
+	m.mu.Unlock()
+
+	generation, err := m.build(settings, target)
 	if err != nil {
 		return err
 	}
-	m.pending = generation
+	m.mu.Lock()
+	m.prepared = generation
+	m.mu.Unlock()
 	return nil
 }
 
-// Activate applies the generation prepared for settings after the database
-// commit succeeds.
-func (m *taggerRuntimeManager) Activate(settings configservice.RuntimeSettings) {
-	config, err := taggerConfigFromRuntime(settings)
-	if err != nil {
-		log.Printf("tagger runtime: skipped activation of invalid settings: %v", err)
-		return
-	}
-
+// Activate swaps the prepared generation in. Jobs already running keep the
+// generation they read.
+func (m *taggerRuntimeManager) Activate() {
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.pending == nil || m.pending.config != config {
+	generation := m.prepared
+	m.prepared = nil
+	m.mu.Unlock()
+	if generation == nil {
 		return
 	}
-	m.applyLocked(m.pending)
-}
 
-func (m *taggerRuntimeManager) applyLocked(generation *preparedTaggerGeneration) {
 	m.record.SetTaggers(generation.recordAgent, generation.liquidMetal, generation.workers)
-	m.active = generation.config
-	m.pending = nil
-	m.initialized = true
-	if generation.config.Enabled {
-		log.Printf(
-			"tagger agent: enabled (model %s, %d sessions per tag set, context limit %d tokens)",
-			generation.config.Model,
-			generation.config.PoolSize,
-			generation.config.ContextTokens,
-		)
-	} else {
-		log.Println("tagger disabled: TAGGER_LLM_API_KEY config item is empty")
+	m.mu.Lock()
+	m.applied = generation
+	m.mu.Unlock()
+
+	if generation.target == nil {
+		log.Println("tagger disabled: the tagger model policy is empty")
+		return
 	}
+	log.Printf(
+		"tagger agent: model %q with %d sessions per tag set (context %d tokens, timeout %s)",
+		generation.target.Name,
+		generation.workers,
+		generation.target.ContextWindow,
+		generation.target.Timeout,
+	)
 }
 
-func (m *taggerRuntimeManager) build(config taggerRuntimeConfig) (*preparedTaggerGeneration, error) {
-	generation := &preparedTaggerGeneration{config: config, workers: 1}
-	if !config.Enabled {
+// InFlight reports how many queued tag jobs are being processed.
+func (m *taggerRuntimeManager) InFlight() int {
+	return m.record.ActiveJobs()
+}
+
+func (m *taggerRuntimeManager) build(settings configservice.RuntimeSettings, target *llmservice.Target) (*taggerGeneration, error) {
+	generation := &taggerGeneration{target: target, workers: 1}
+	if target == nil {
 		return generation, nil
+	}
+	if settings.TaggerAgentPoolSize < 1 {
+		return nil, fmt.Errorf("TAGGER_AGENT_POOL_SIZE must be at least 1")
 	}
 
 	poolConfig := tagger.PoolConfig{
-		Size:          config.PoolSize,
-		Timeout:       config.Timeout,
-		ContextTokens: config.ContextTokens,
+		Size:          settings.TaggerAgentPoolSize,
+		Timeout:       target.Timeout,
+		ContextTokens: target.ContextWindow,
+		Options:       taggerCallOptions(target),
 	}
 	modelConfig := agent.ChatModelConfig{
-		APIKey:  config.APIKey,
-		BaseURL: config.BaseURL,
-		Model:   config.Model,
-		Timeout: config.Timeout,
+		APIKey:          target.APIKey,
+		BaseURL:         target.BaseURL,
+		Model:           target.Model,
+		ReasoningEffort: string(target.ReasoningEffort),
+		Timeout:         target.Timeout,
 	}
 	factory := agent.NewChatModelFactory(context.Background(), modelConfig)
 
@@ -161,39 +172,11 @@ func (m *taggerRuntimeManager) build(config taggerRuntimeConfig) (*preparedTagge
 	return generation, nil
 }
 
-func taggerConfigFromRuntime(settings configservice.RuntimeSettings) (taggerRuntimeConfig, error) {
-	config := taggerRuntimeConfig{
-		APIKey:        strings.TrimSpace(settings.TaggerLLMAPIKey),
-		BaseURL:       strings.TrimRight(strings.TrimSpace(settings.TaggerLLMBaseURL), "/"),
-		Model:         strings.TrimSpace(settings.TaggerLLMModel),
-		PoolSize:      settings.TaggerAgentPoolSize,
-		ContextTokens: settings.TaggerContextTokens,
-		Timeout:       settings.TaggerTimeout,
+// taggerCallOptions keeps sampling deterministic for ordinary models and lets
+// reasoning models use their provider defaults.
+func taggerCallOptions(target *llmservice.Target) []model.Option {
+	if target.ReasoningEffort != "" {
+		return nil
 	}
-	config.Enabled = config.APIKey != ""
-	if config.PoolSize < 1 {
-		return taggerRuntimeConfig{}, fmt.Errorf("TAGGER_AGENT_POOL_SIZE must be at least 1")
-	}
-	if config.ContextTokens < 1 {
-		return taggerRuntimeConfig{}, fmt.Errorf("TAGGER_CONTEXT_TOKENS must be positive")
-	}
-	if config.Timeout <= 0 {
-		return taggerRuntimeConfig{}, fmt.Errorf("TAGGER_TIMEOUT must be positive")
-	}
-	if config.BaseURL != "" {
-		parsed, err := url.Parse(config.BaseURL)
-		if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
-			return taggerRuntimeConfig{}, fmt.Errorf("TAGGER_LLM_BASE_URL must be an HTTP(S) URL")
-		}
-	}
-	if !config.Enabled {
-		return config, nil
-	}
-	if config.BaseURL == "" {
-		return taggerRuntimeConfig{}, fmt.Errorf("TAGGER_LLM_BASE_URL is required when TAGGER_LLM_API_KEY is set")
-	}
-	if config.Model == "" {
-		return taggerRuntimeConfig{}, fmt.Errorf("TAGGER_LLM_MODEL is required when TAGGER_LLM_API_KEY is set")
-	}
-	return config, nil
+	return []model.Option{model.WithTemperature(0)}
 }
