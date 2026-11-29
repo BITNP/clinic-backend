@@ -367,6 +367,73 @@ func TestDownloadWindowsDoesNotFallbackOnStorageError(t *testing.T) {
 	}
 }
 
+func TestDXCompilerDownloadReturnsSignedURL(t *testing.T) {
+	downloadStorage := &fakeDownloadStorage{}
+	recorder := doDXCompilerRequest(t, multimeter.NewHandler(downloadStorage))
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", recorder.Code, recorder.Body.String())
+	}
+	if got := recorder.Header().Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("Cache-Control = %q, want no-store", got)
+	}
+	if downloadStorage.headCalls != 1 || downloadStorage.headKey != "dxcompiler/dxcompiler.dll" {
+		t.Fatalf("head = (%d, %q), want (1, %q)", downloadStorage.headCalls, downloadStorage.headKey, "dxcompiler/dxcompiler.dll")
+	}
+	if downloadStorage.calls != 1 || downloadStorage.key != "dxcompiler/dxcompiler.dll" {
+		t.Fatalf("signer = (%d, %q), want (1, %q)", downloadStorage.calls, downloadStorage.key, "dxcompiler/dxcompiler.dll")
+	}
+
+	var response struct {
+		DownloadURL string `json:"downloadUrl"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	want := "https://s3.example.com/dxcompiler/dxcompiler.dll?X-Amz-Signature=test"
+	if response.DownloadURL != want {
+		t.Fatalf("downloadUrl = %q, want %q", response.DownloadURL, want)
+	}
+}
+
+func TestDXCompilerDownloadUnavailableWhenObjectCannotBeRead(t *testing.T) {
+	downloadStorage := &fakeDownloadStorage{headErr: errors.New("access denied")}
+	recorder := doDXCompilerRequest(t, multimeter.NewHandler(downloadStorage))
+	if recorder.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503, got %d: %s", recorder.Code, recorder.Body.String())
+	}
+	if downloadStorage.headCalls != 1 {
+		t.Fatalf("head calls = %d, want 1", downloadStorage.headCalls)
+	}
+	if downloadStorage.calls != 0 {
+		t.Fatalf("signer calls = %d, want 0", downloadStorage.calls)
+	}
+}
+
+func TestDXCompilerDownloadSigningFailure(t *testing.T) {
+	handler := multimeter.NewHandler(&fakeDownloadStorage{err: errors.New("signing unavailable")})
+	recorder := doDXCompilerRequest(t, handler)
+	if recorder.Code != http.StatusInternalServerError {
+		t.Fatalf("expected 500, got %d: %s", recorder.Code, recorder.Body.String())
+	}
+}
+
+func TestDXCompilerDownloadRouteIsPublic(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	deny := func(c *gin.Context) { c.AbortWithStatus(http.StatusUnauthorized) }
+	router := app.NewRouter(app.RouterConfig{
+		MultimeterH: multimeter.NewHandler(&fakeDownloadStorage{}),
+		AdminAuth:   deny,
+		ClientAuth:  deny,
+	})
+
+	req := httptest.NewRequest(http.MethodGet, "/api/downloads/stress-test-helper/dxcompiler", nil)
+	recorder := httptest.NewRecorder()
+	router.ServeHTTP(recorder, req)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("expected public route to return 200, got %d: %s", recorder.Code, recorder.Body.String())
+	}
+}
+
 func TestDownloadRouteIsPublic(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	deny := func(c *gin.Context) { c.AbortWithStatus(http.StatusUnauthorized) }
@@ -459,5 +526,16 @@ func doDownloadRequest(t *testing.T, handler *multimeter.Handler, userAgent, pla
 	}
 	recorder := httptest.NewRecorder()
 	router.ServeHTTP(recorder, req)
+	return recorder
+}
+
+func doDXCompilerRequest(t *testing.T, handler *multimeter.Handler) *httptest.ResponseRecorder {
+	t.Helper()
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	router.GET("/api/downloads/stress-test-helper/dxcompiler", handler.DXCompilerDownload)
+
+	recorder := httptest.NewRecorder()
+	router.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/api/downloads/stress-test-helper/dxcompiler", nil))
 	return recorder
 }

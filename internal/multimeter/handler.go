@@ -77,3 +77,27 @@ func (h *Handler) firstAvailableKey(ctx context.Context, keys []string) (string,
 	}
 	return "", storage.ErrObjectNotFound
 }
+
+const dxcompilerKey = "dxcompiler/dxcompiler.dll"
+
+type dxcompilerDownloadResponse struct {
+	DownloadURL string `json:"downloadUrl"`
+}
+
+// DXCompilerDownload returns a signed URL for the shared Windows shader compiler DLL.
+func (h *Handler) DXCompilerDownload(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+
+	if _, err := h.storage.Head(c.Request.Context(), dxcompilerKey); err != nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "dxcompiler download is unavailable"})
+		return
+	}
+
+	signed, err := h.storage.PresignGet(c.Request.Context(), dxcompilerKey)
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "could not create dxcompiler download URL"})
+		return
+	}
+
+	c.JSON(http.StatusOK, dxcompilerDownloadResponse{DownloadURL: signed.URL})
+}

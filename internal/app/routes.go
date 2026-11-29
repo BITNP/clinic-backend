@@ -106,6 +106,7 @@ func (h routeHandlers) router() *gin.Engine {
 
 	// ── Multimeter downloads ──────────────────────────────────────────────
 	r.GET("/api/downloads/stress-test-helper/download", h.multimeterH.Download)
+	r.GET("/api/downloads/stress-test-helper/dxcompiler", h.multimeterH.DXCompilerDownload)
 
 	// ── CAS login/logout ─────────────────────────────────────────────────
 	r.GET("/login", h.casHandler.Login)

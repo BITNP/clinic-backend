@@ -25,6 +25,7 @@ KEY=$(printf '%s' "${CLINIC_API_KEY}${USERNAME}${DATE}" | md5sum | cut -d' ' -f1
 There are two independent authentication schemes. Every endpoint below states
 which one it uses; `/healthz`, `/login`, `/logout`,
 `GET /api/downloads/stress-test-helper/download`,
+`GET /api/downloads/stress-test-helper/dxcompiler`,
 `GET /api/announcement/toc`, and the sync endpoints described below are public.
 
 ### Staff, admin, and superadmin (session or Keycloak)
@@ -69,7 +70,8 @@ logout.
 ### API-key clients
 
 Customer-facing endpoints under `/api/` and `/api/wechat/` (except the public
-`/api/downloads/stress-test-helper/download`, `/api/announcement/toc`, and sync
+`/api/downloads/stress-test-helper/download`,
+`/api/downloads/stress-test-helper/dxcompiler`, `/api/announcement/toc`, and sync
 endpoints) use a signature shared with the DingTalk proxy:
 
 ```http
@@ -3317,6 +3319,41 @@ credentials).
 ```bash
 curl "$BASE/api/downloads/stress-test-helper/download" \
   -H 'User-Agent: Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36'
+```
+
+### `GET /api/downloads/stress-test-helper/dxcompiler`
+
+**Description:** Returns a short-lived signed URL for the shared
+`dxcompiler.dll` used by the no-static-DXC Windows Multimeter build. Public (no
+authentication). The object is stored at
+`s3://<MULTIMETER_S3_BUCKET>/dxcompiler/dxcompiler.dll`.
+
+The endpoint returns the URL only after verifying that the object is readable
+with the configured Multimeter storage credentials. The current artifact is
+x86_64; Windows ARM64 clients should use WebGPU unless an ARM64 DLL is
+published. Downloaded files cannot be placed next to the executable by the
+browser; the user must move the DLL into the Multimeter directory and restart
+the tool before `has_dxcompiler_dll` becomes true.
+
+**Response `200 OK`**
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `downloadUrl` | string | Signed S3 URL for `dxcompiler/dxcompiler.dll`. The URL expires according to `S3_GET_URL_TTL` (default `10m`). |
+
+```json
+{
+  "downloadUrl": "https://s3.bitnp.net/clinic-executable/dxcompiler/dxcompiler.dll?X-Amz-Algorithm=..."
+}
+```
+
+**Error responses:** `500` (download URL signing failed); `503` (the DLL is
+missing or cannot be read with the configured storage credentials).
+
+**curl**
+
+```bash
+curl "$BASE/api/downloads/stress-test-helper/dxcompiler"
 ```
 
 ### `GET /api/announcement/toc` and `GET /api/announcement/toc/`
