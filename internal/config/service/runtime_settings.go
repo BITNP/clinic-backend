@@ -42,6 +42,7 @@ const (
 	runtimeSettingTaggerPoolSize                    = "TAGGER_AGENT_POOL_SIZE"
 	runtimeSettingTaggerContextTokens               = "TAGGER_CONTEXT_TOKENS"
 	runtimeSettingTaggerTimeout                     = "TAGGER_TIMEOUT"
+	runtimeSettingLLMHealthCheckInterval            = "LLM_MODEL_HEALTH_CHECK_INTERVAL"
 	runtimeSettingRecordPhotoMaxSizeBytes           = "RECORD_PHOTO_MAX_SIZE_BYTES"
 	runtimeSettingDingTalkNotifyEnabled             = "DINGTALK_NOTIFY_ENABLED"
 	runtimeSettingDingTalkBaseURL                   = "DINGTALK_BASE_URL"
@@ -140,6 +141,7 @@ var runtimeSettingExpectedTypes = map[string]configmodel.ConfigValueType{
 	runtimeSettingTaggerPoolSize:                    configmodel.ConfigValueTypeInt,
 	runtimeSettingTaggerContextTokens:               configmodel.ConfigValueTypeInt,
 	runtimeSettingTaggerTimeout:                     configmodel.ConfigValueTypeString,
+	runtimeSettingLLMHealthCheckInterval:            configmodel.ConfigValueTypeString,
 	runtimeSettingRecordPhotoMaxSizeBytes:           configmodel.ConfigValueTypeInt,
 	runtimeSettingDingTalkNotifyEnabled:             configmodel.ConfigValueTypeBoolean,
 	runtimeSettingDingTalkBaseURL:                   configmodel.ConfigValueTypeString,
@@ -170,6 +172,7 @@ var superAdminOnlyRuntimeSettings = map[string]struct{}{
 	runtimeSettingTaggerPoolSize:           {},
 	runtimeSettingTaggerContextTokens:      {},
 	runtimeSettingTaggerTimeout:            {},
+	runtimeSettingLLMHealthCheckInterval:   {},
 	runtimeSettingMessageGatewayURL:        {},
 	runtimeSettingMessageGatewayAccount:    {},
 	runtimeSettingMessageGatewayToken:      {},
@@ -320,6 +323,7 @@ type RuntimeSettings struct {
 	TaggerAgentPoolSize                   int
 	TaggerContextTokens                   int
 	TaggerTimeout                         time.Duration
+	LLMModelHealthCheckInterval           time.Duration
 	DingTalk                              DingTalkRuntimeSettings
 }
 
@@ -578,6 +582,8 @@ func loadRuntimeSettings(q interface{ QueryRow(string, ...any) *sql.Row }) (Runt
 			settings.TaggerContextTokens, err = strconv.Atoi(normalized)
 		case runtimeSettingTaggerTimeout:
 			settings.TaggerTimeout, err = time.ParseDuration(normalized)
+		case runtimeSettingLLMHealthCheckInterval:
+			settings.LLMModelHealthCheckInterval, err = time.ParseDuration(normalized)
 		case runtimeSettingDingTalkNotifyEnabled:
 			settings.DingTalk.Enabled = normalized == "true"
 		case runtimeSettingDingTalkBaseURL:
@@ -827,6 +833,15 @@ func validateRuntimeSettingValue(name, raw string) (string, error) {
 		}
 		if duration <= 0 {
 			return "", fmt.Errorf("%w: %s must be positive", ErrConfigValueInvalid, name)
+		}
+		return formatRuntimeDuration(duration), nil
+	case runtimeSettingLLMHealthCheckInterval:
+		duration, err := parseRuntimeDuration(name, value)
+		if err != nil {
+			return "", err
+		}
+		if duration < 10*time.Second {
+			return "", fmt.Errorf("%w: %s must be at least 10s", ErrConfigValueInvalid, name)
 		}
 		return formatRuntimeDuration(duration), nil
 	case runtimeSettingDingTalkNotifyEnabled, runtimeSettingDingTalkRedirectEnabled:

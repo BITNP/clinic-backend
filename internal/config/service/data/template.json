@@ -19,6 +19,11 @@
       "name": "dingtalk",
       "display_name": "钉钉通知",
       "sort_order": 3
+    },
+    {
+      "name": "llm",
+      "display_name": "模型池",
+      "sort_order": 4
     }
   ],
   "items": [
@@ -450,6 +455,17 @@
       "is_required": true,
       "role_level": "admin",
       "default": "【{{.HEDR}}】您预约的位于{{.ROOM}}的值班即将开始，请在{{.DATE}}前往{{.ROOM}}诊室。诊所地址为{{.LOCA}}。"
+    },
+    {
+      "name": "LLM_MODEL_HEALTH_CHECK_INTERVAL",
+      "display_name": "模型连通性检测间隔",
+      "hint": "模型池健康检查周期，至少 10 秒。修改后下一轮检测生效。",
+      "value_type": "string",
+      "group": "llm",
+      "sort_order": 0,
+      "is_required": true,
+      "role_level": "superadmin",
+      "default": "1m"
     }
   ]
 }

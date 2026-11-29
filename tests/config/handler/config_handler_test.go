@@ -534,6 +534,7 @@ func TestConfigHandler_SuperAdminOnlyRuntimeSettings(t *testing.T) {
 		"TAGGER_AGENT_POOL_SIZE":          {},
 		"TAGGER_CONTEXT_TOKENS":           {},
 		"TAGGER_TIMEOUT":                  {},
+		"LLM_MODEL_HEALTH_CHECK_INTERVAL": {},
 		"MESSAGE_GATEWAY_URL":             {},
 		"MESSAGE_GATEWAY_ACCOUNT":         {},
 		"MESSAGE_GATEWAY_ACCOUNT_TOKEN":   {},
@@ -594,8 +595,8 @@ func TestConfigHandler_SuperAdminOnlyRuntimeSettings(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &catalog); err != nil {
 		t.Fatalf("decode superadmin catalog: %v", err)
 	}
-	if len(catalog.Items) != 40 {
-		t.Errorf("superadmin catalog item count = %d, want 40", len(catalog.Items))
+	if len(catalog.Items) != 41 {
+		t.Errorf("superadmin catalog item count = %d, want 41", len(catalog.Items))
 	}
 }
 

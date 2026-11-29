@@ -246,6 +246,9 @@ func TestConfigService_EnsureRuntimeSettingsSeedsDefaults(t *testing.T) {
 			settings.TaggerTimeout,
 		)
 	}
+	if settings.LLMModelHealthCheckInterval != time.Minute {
+		t.Errorf("LLMModelHealthCheckInterval = %v, want 1m", settings.LLMModelHealthCheckInterval)
+	}
 	if settings.DingTalk.Enabled || settings.DingTalk.RedirectEnabled {
 		t.Errorf("DingTalk enable flags = notify %t, redirect %t; want false", settings.DingTalk.Enabled, settings.DingTalk.RedirectEnabled)
 	}
@@ -279,8 +282,8 @@ func TestConfigService_EnsureRuntimeSettingsSeedsDefaults(t *testing.T) {
 	if err := db.Model(&configmodel.ClinicConfigItem{}).Count(&itemCount).Error; err != nil {
 		t.Fatalf("count items: %v", err)
 	}
-	if groupCount != 4 || itemCount != 40 {
-		t.Errorf("seeded counts = %d groups, %d items; want 4 and 40", groupCount, itemCount)
+	if groupCount != 5 || itemCount != 41 {
+		t.Errorf("seeded counts = %d groups, %d items; want 5 and 41", groupCount, itemCount)
 	}
 	for name, want := range map[string]string{
 		"SERVICE_DATE_REMINDER_TEMPLATE":            "提醒审批工单消息模板",
@@ -369,6 +372,7 @@ func TestConfigService_EnsureRuntimeSettingsSeedsDefaults(t *testing.T) {
 		"TAGGER_AGENT_POOL_SIZE",
 		"TAGGER_CONTEXT_TOKENS",
 		"TAGGER_TIMEOUT",
+		"LLM_MODEL_HEALTH_CHECK_INTERVAL",
 		"MESSAGE_GATEWAY_URL",
 		"MESSAGE_GATEWAY_ACCOUNT",
 		"MESSAGE_GATEWAY_ACCOUNT_TOKEN",

@@ -18,6 +18,7 @@ func RuntimeSettingsValues() map[string]string {
 		"TAGGER_AGENT_POOL_SIZE":                    "4",
 		"TAGGER_CONTEXT_TOKENS":                     "32000",
 		"TAGGER_TIMEOUT":                            "30s",
+		"LLM_MODEL_HEALTH_CHECK_INTERVAL":           "1m",
 		"RECORD_ACTION_WINDOW":                      "5m",
 		"RECORD_PHOTO_MAX_COUNT":                    "9",
 		"RECORD_PHOTO_MAX_SIZE_BYTES":               "10485760",
