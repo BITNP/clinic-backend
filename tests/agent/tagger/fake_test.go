@@ -22,12 +22,14 @@ type fakeChatModel struct {
 
 	mu       sync.Mutex
 	inputs   [][]*schema.Message
+	options  []*model.Options
 	generate generateFunc
 }
 
-func (m *fakeChatModel) Generate(ctx context.Context, input []*schema.Message, _ ...model.Option) (*schema.Message, error) {
+func (m *fakeChatModel) Generate(ctx context.Context, input []*schema.Message, opts ...model.Option) (*schema.Message, error) {
 	m.mu.Lock()
 	m.inputs = append(m.inputs, append([]*schema.Message(nil), input...))
+	m.options = append(m.options, model.GetCommonOptions(nil, opts...))
 	fn := m.generate
 	m.mu.Unlock()
 
@@ -61,6 +63,15 @@ func (m *fakeChatModel) callCount() int {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return len(m.inputs)
+}
+
+func (m *fakeChatModel) lastOptions() *model.Options {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.options) == 0 {
+		return nil
+	}
+	return m.options[len(m.options)-1]
 }
 
 // fakeFactory creates one fake model per call and records every model.

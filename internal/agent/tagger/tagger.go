@@ -20,6 +20,7 @@ const tagInputPrefix = "Text to tag:\n"
 type Tagger struct {
 	session *agent.Session
 	tags    []Tag
+	options []model.Option
 }
 
 // NewTagger builds a tagger whose session is preloaded with the tag set's
@@ -30,17 +31,22 @@ func NewTagger(chat model.BaseChatModel, set TagSet, maxTokens int) (*Tagger, er
 	if err != nil {
 		return nil, err
 	}
-	return newTagger(chat, normalized, systemPrompt, maxTokens)
+	return newTagger(chat, normalized, systemPrompt, maxTokens, []model.Option{model.WithTemperature(0)})
 }
 
 // newTagger builds a tagger from an already prepared tag set and system prompt.
-// It lets a pool render the prompt once and reuse it for every slot.
-func newTagger(chat model.BaseChatModel, set TagSet, systemPrompt string, maxTokens int) (*Tagger, error) {
+// It lets a pool render the prompt once and reuse it for every slot. options
+// are passed to every model call.
+func newTagger(chat model.BaseChatModel, set TagSet, systemPrompt string, maxTokens int, options []model.Option) (*Tagger, error) {
 	session, err := agent.NewSession(chat, systemPrompt, maxTokens)
 	if err != nil {
 		return nil, err
 	}
-	return &Tagger{session: session, tags: append([]Tag(nil), set.Tags...)}, nil
+	return &Tagger{
+		session: session,
+		tags:    append([]Tag(nil), set.Tags...),
+		options: options,
+	}, nil
 }
 
 // Tag appends text to the session and returns the best-matching tag. A Result
@@ -67,7 +73,7 @@ func (t *Tagger) Tag(ctx context.Context, text string) (Result, error) {
 		}
 		result = parsed
 		return string(canonical), nil
-	}, model.WithTemperature(0))
+	}, t.options...)
 	if err != nil {
 		return Result{}, err
 	}

@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"clinic-backend/internal/agent"
+
+	"github.com/cloudwego/eino/components/model"
 )
 
 // PoolConfig describes a tagger session pool.
@@ -19,6 +21,9 @@ type PoolConfig struct {
 	Timeout time.Duration
 	// ContextTokens is the token count at which a session is reset.
 	ContextTokens int
+	// Options are passed to every tag call. An empty slice sends no per-call
+	// options; reasoning models use this to opt out of temperature.
+	Options []model.Option
 }
 
 // Pool keeps long-lived taggers. Each slot owns one chat model and one session
@@ -60,7 +65,7 @@ func NewPool(cfg PoolConfig, set TagSet, factory agent.ChatModelFactory) (*Pool,
 		if err != nil {
 			return nil, fmt.Errorf("tagger: create chat model %d: %w", i, err)
 		}
-		t, err := newTagger(chat, normalized, systemPrompt, cfg.ContextTokens)
+		t, err := newTagger(chat, normalized, systemPrompt, cfg.ContextTokens, cfg.Options)
 		if err != nil {
 			return nil, fmt.Errorf("tagger: create tagger %d: %w", i, err)
 		}

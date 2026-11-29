@@ -8,6 +8,7 @@ import (
 
 	tagger "clinic-backend/internal/agent/tagger"
 
+	"github.com/cloudwego/eino/components/model"
 	"github.com/cloudwego/eino/schema"
 )
 
@@ -256,4 +257,39 @@ func TestTaggerValidation(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestTaggerSendsConfiguredCallOptions(t *testing.T) {
+	t.Run("default sends zero temperature", func(t *testing.T) {
+		tg, model := newTaggerWithGenerate(t, func(context.Context, []*schema.Message) (*schema.Message, error) {
+			return assistantMessage(`{"name":"tag_a","reason":"reason"}`), nil
+		})
+		if _, err := tg.Tag(context.Background(), "text"); err != nil {
+			t.Fatalf("tag: %v", err)
+		}
+		options := model.lastOptions()
+		if options == nil || options.Temperature == nil || *options.Temperature != 0 {
+			t.Fatalf("options = %#v, want temperature 0", options)
+		}
+	})
+
+	t.Run("pool forwards its options", func(t *testing.T) {
+		cfg := testPoolConfig(1)
+		cfg.Options = []model.Option{model.WithMaxTokens(64)}
+		f := &fakeFactory{}
+		p, err := tagger.NewPool(cfg, testTagSet(), f.New)
+		if err != nil {
+			t.Fatalf("new pool: %v", err)
+		}
+		if _, err := p.Tag(context.Background(), "text"); err != nil {
+			t.Fatalf("tag: %v", err)
+		}
+		options := f.modelsSnapshot()[0].lastOptions()
+		if options == nil || options.MaxTokens == nil || *options.MaxTokens != 64 {
+			t.Fatalf("options = %#v, want max tokens 64", options)
+		}
+		if options.Temperature != nil {
+			t.Fatalf("temperature = %v, want unset", *options.Temperature)
+		}
+	})
 }
