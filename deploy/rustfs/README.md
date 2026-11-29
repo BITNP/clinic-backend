@@ -20,7 +20,8 @@ are bound to loopback ports on the host.
   `S3_SECRET_ACCESS_KEY`, and attaches that policy;
 - creates the private `clinic-executable` bucket and the
   `multimeter/latest/` prefix marker;
-- creates/updates the read-only `clinic-multimeter-reader` policy;
+- creates/updates the read-only `clinic-multimeter-reader` policy for
+  `multimeter/latest/` and the shared `dxcompiler/` DLL;
 - attaches that policy to `MULTIMETER_S3_ACCESS_KEY_ID` when configured, or to
   the photo application user otherwise.
 
@@ -31,8 +32,8 @@ policies, writing outside those prefixes, or accessing any other bucket. It
 never uses the RustFS root account.
 
 The Multimeter policy allows only bucket listing and object reads under
-`multimeter/latest/`. It does not allow uploads, deletes, or access to photo
-objects.
+`multimeter/latest/` and `dxcompiler/`. It does not allow uploads, deletes, or
+access to photo objects.
 
 The bucket is private. No anonymous access rule is created. `temporary/` is
 reserved for uploads that the backend still has to validate; `photos/` is for

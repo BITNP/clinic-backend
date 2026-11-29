@@ -152,7 +152,10 @@ cat >"$MULTIMETER_POLICY_FILE" <<EOF
         "s3:GetObject",
         "s3:GetObjectVersion"
       ],
-      "Resource": ["arn:aws:s3:::$MULTIMETER_S3_BUCKET/multimeter/latest/*"]
+      "Resource": [
+        "arn:aws:s3:::$MULTIMETER_S3_BUCKET/multimeter/latest/*",
+        "arn:aws:s3:::$MULTIMETER_S3_BUCKET/dxcompiler/*"
+      ]
     }
   ]
 }

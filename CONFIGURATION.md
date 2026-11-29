@@ -376,8 +376,8 @@ requests.
 | `S3_ACCESS_KEY_ID` / `S3_SECRET_ACCESS_KEY` | Dedicated application credentials. Never use root credentials. Required. |
 | `S3_PUT_URL_TTL` | Presigned upload lifetime. Defaults to `5m`; must be positive. |
 | `S3_GET_URL_TTL` | Presigned download lifetime. Defaults to `10m`; must be positive. |
-| `MULTIMETER_S3_BUCKET` | Bucket containing multimeter executables. Defaults to `clinic-executable`; objects are read from `multimeter/latest/`. |
-| `MULTIMETER_S3_ACCESS_KEY_ID` / `MULTIMETER_S3_SECRET_ACCESS_KEY` | Optional dedicated read credentials for the executable bucket. When empty, `S3_ACCESS_KEY_ID` / `S3_SECRET_ACCESS_KEY` are used and `rustfs-init` grants them read-only access to the executable prefix. |
+| `MULTIMETER_S3_BUCKET` | Bucket containing multimeter executables. Defaults to `clinic-executable`; objects are read from `multimeter/latest/` and `dxcompiler/dxcompiler.dll`. |
+| `MULTIMETER_S3_ACCESS_KEY_ID` / `MULTIMETER_S3_SECRET_ACCESS_KEY` | Optional dedicated read credentials for the executable bucket. When empty, `S3_ACCESS_KEY_ID` / `S3_SECRET_ACCESS_KEY` are used and `rustfs-init` grants them read-only access to the executable prefixes. |
 
 Local development:
 
@@ -414,14 +414,16 @@ always use `S3_ENDPOINT`; `S3_INTERNAL_ENDPOINT` only affects backend
 operations.
 
 The public `GET /api/downloads/stress-test-helper/download` endpoint signs
-`GetObject` URLs for `s3://clinic-executable/multimeter/latest/`. Before
-signing, the backend performs `HeadObject` through `S3_INTERNAL_ENDPOINT` so a
-missing object or an IAM denial returns `503` instead of a broken download link.
-The configured executable credentials must allow `s3:GetObject` for that prefix.
-Dedicated `MULTIMETER_S3_*` credentials can be used when the photo application
-user is scoped only to `clinic-photos`; otherwise the normal `S3_*` credentials
-are reused. The executable bucket remains private, and returned URLs expire
-using `S3_GET_URL_TTL`.
+`GetObject` URLs for `s3://clinic-executable/multimeter/latest/`. The public
+`GET /api/downloads/stress-test-helper/dxcompiler` endpoint signs
+`s3://clinic-executable/dxcompiler/dxcompiler.dll`. Before signing, the backend
+performs `HeadObject` through `S3_INTERNAL_ENDPOINT` so a missing object or an
+IAM denial returns `503` instead of a broken download link. The configured
+executable credentials must allow `s3:GetObject` for both prefixes. Dedicated
+`MULTIMETER_S3_*` credentials can be used when the photo application user is
+scoped only to `clinic-photos`; otherwise the normal `S3_*` credentials are
+reused. The executable bucket remains private, and returned URLs expire using
+`S3_GET_URL_TTL`.
 
 Configuration is validated at startup. The backend then calls `HeadBucket`
 through the backend operations endpoint with a 10-second deadline. Startup
