@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"clinic-backend/internal/database"
@@ -56,14 +57,25 @@ func KnownConsumers() []string {
 	return append([]string(nil), knownConsumers...)
 }
 
-// Manager owns the configured models and consumer policies.
+// Manager owns the configured models, consumer policies, and the runtime
+// connectivity state used for failover.
 type Manager struct {
 	db *database.DB
+
+	mu        sync.RWMutex
+	health    map[uint]Health
+	revisions map[uint]uint64
+	switchers map[string]*Switcher
 }
 
 // NewManager builds a model pool manager.
 func NewManager(db *database.DB) *Manager {
-	return &Manager{db: db}
+	return &Manager{
+		db:        db,
+		health:    make(map[uint]Health),
+		revisions: make(map[uint]uint64),
+		switchers: make(map[string]*Switcher),
+	}
 }
 
 // Target is a resolved model configuration for one consumer.
@@ -164,6 +176,7 @@ func (m *Manager) CreateModel(in CreateModelInput) (llmmodel.ClinicLLMModel, err
 		}
 		return llmmodel.ClinicLLMModel{}, fmt.Errorf("create llm model: %w", err)
 	}
+	m.notifySwitchers()
 	return created, nil
 }
 
@@ -200,6 +213,8 @@ func (m *Manager) UpdateModel(id uint, in UpdateModelInput) (llmmodel.ClinicLLMM
 		}
 		return llmmodel.ClinicLLMModel{}, fmt.Errorf("update llm model %d: %w", id, err)
 	}
+	m.invalidateHealth(id)
+	m.notifySwitchers()
 	return updated, nil
 }
 
@@ -236,6 +251,8 @@ func (m *Manager) DeleteModel(id uint) error {
 	if err != nil {
 		return err
 	}
+	m.invalidateHealth(id)
+	m.notifySwitchers()
 	return nil
 }
 
@@ -306,10 +323,13 @@ func (m *Manager) ReplacePolicy(consumer string, modelIDs []uint) error {
 	if err != nil {
 		return err
 	}
+	m.notifySwitchers()
 	return nil
 }
 
-// ResolveTarget returns the preferred model of a consumer. An empty policy
+// ResolveTarget returns the model a consumer should use now: the first policy
+// model whose last check is not down. When every model is down the first
+// policy model is returned so a recovered provider is retried. An empty policy
 // returns a nil target.
 func (m *Manager) ResolveTarget(consumer string) (*Target, error) {
 	if !IsKnownConsumer(consumer) {
@@ -377,8 +397,49 @@ func (m *Manager) chooseTarget(models []llmmodel.ClinicLLMModel) *Target {
 	if len(models) == 0 {
 		return nil
 	}
-	target := targetFromModel(models[0])
+	chosen := models[0]
+	for _, candidate := range models {
+		if m.HealthOf(candidate.ID).Status != HealthDown {
+			chosen = candidate
+			break
+		}
+	}
+	target := targetFromModel(chosen)
 	return &target
+}
+
+// SetConsumer registers a consumer so policy, model, and health changes are
+// applied to it. Callers must start the returned switcher.
+func (m *Manager) SetConsumer(consumer string, c Consumer) (*Switcher, error) {
+	if !IsKnownConsumer(consumer) {
+		return nil, ErrConsumerUnknown
+	}
+	if c == nil {
+		return nil, fmt.Errorf("%w: consumer is required", ErrLLMInvalidInput)
+	}
+	switcher := &Switcher{
+		manager:  m,
+		consumer: consumer,
+		target:   c,
+		kick:     make(chan struct{}, 1),
+	}
+	m.mu.Lock()
+	m.switchers[consumer] = switcher
+	m.mu.Unlock()
+	return switcher, nil
+}
+
+func (m *Manager) notifySwitchers() {
+	m.mu.RLock()
+	switchers := make([]*Switcher, 0, len(m.switchers))
+	for _, switcher := range m.switchers {
+		switchers = append(switchers, switcher)
+	}
+	m.mu.RUnlock()
+
+	for _, switcher := range switchers {
+		switcher.Reevaluate()
+	}
 }
 
 func targetFromModel(model llmmodel.ClinicLLMModel) Target {
