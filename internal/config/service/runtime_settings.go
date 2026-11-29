@@ -36,12 +36,7 @@ const (
 	runtimeSettingMessageGatewayAccount             = "MESSAGE_GATEWAY_ACCOUNT"
 	runtimeSettingMessageGatewayToken               = "MESSAGE_GATEWAY_ACCOUNT_TOKEN"
 	runtimeSettingMessageGatewayTimeout             = "MESSAGE_GATEWAY_TIMEOUT"
-	runtimeSettingTaggerLLMAPIKey                   = "TAGGER_LLM_API_KEY"
-	runtimeSettingTaggerLLMBaseURL                  = "TAGGER_LLM_BASE_URL"
-	runtimeSettingTaggerLLMModel                    = "TAGGER_LLM_MODEL"
 	runtimeSettingTaggerPoolSize                    = "TAGGER_AGENT_POOL_SIZE"
-	runtimeSettingTaggerContextTokens               = "TAGGER_CONTEXT_TOKENS"
-	runtimeSettingTaggerTimeout                     = "TAGGER_TIMEOUT"
 	runtimeSettingLLMHealthCheckInterval            = "LLM_MODEL_HEALTH_CHECK_INTERVAL"
 	runtimeSettingRecordPhotoMaxSizeBytes           = "RECORD_PHOTO_MAX_SIZE_BYTES"
 	runtimeSettingDingTalkNotifyEnabled             = "DINGTALK_NOTIFY_ENABLED"
@@ -135,12 +130,7 @@ var runtimeSettingExpectedTypes = map[string]configmodel.ConfigValueType{
 	runtimeSettingMessageGatewayAccount:             configmodel.ConfigValueTypeString,
 	runtimeSettingMessageGatewayToken:               configmodel.ConfigValueTypeString,
 	runtimeSettingMessageGatewayTimeout:             configmodel.ConfigValueTypeString,
-	runtimeSettingTaggerLLMAPIKey:                   configmodel.ConfigValueTypeString,
-	runtimeSettingTaggerLLMBaseURL:                  configmodel.ConfigValueTypeString,
-	runtimeSettingTaggerLLMModel:                    configmodel.ConfigValueTypeString,
 	runtimeSettingTaggerPoolSize:                    configmodel.ConfigValueTypeInt,
-	runtimeSettingTaggerContextTokens:               configmodel.ConfigValueTypeInt,
-	runtimeSettingTaggerTimeout:                     configmodel.ConfigValueTypeString,
 	runtimeSettingLLMHealthCheckInterval:            configmodel.ConfigValueTypeString,
 	runtimeSettingRecordPhotoMaxSizeBytes:           configmodel.ConfigValueTypeInt,
 	runtimeSettingDingTalkNotifyEnabled:             configmodel.ConfigValueTypeBoolean,
@@ -165,13 +155,19 @@ var runtimeSettingExpectedTypes = map[string]configmodel.ConfigValueType{
 	runtimeSettingDingTalkReminderTemplate:          configmodel.ConfigValueTypeString,
 }
 
+// deprecatedRuntimeSettings are file keys that were removed from the template
+// when the tagger model configuration moved into the model pool. They are still
+// accepted so an existing runtime_settings.json keeps starting.
+var deprecatedRuntimeSettings = map[string]struct{}{
+	"TAGGER_LLM_API_KEY":    {},
+	"TAGGER_LLM_BASE_URL":   {},
+	"TAGGER_LLM_MODEL":      {},
+	"TAGGER_CONTEXT_TOKENS": {},
+	"TAGGER_TIMEOUT":        {},
+}
+
 var superAdminOnlyRuntimeSettings = map[string]struct{}{
-	runtimeSettingTaggerLLMAPIKey:          {},
-	runtimeSettingTaggerLLMBaseURL:         {},
-	runtimeSettingTaggerLLMModel:           {},
 	runtimeSettingTaggerPoolSize:           {},
-	runtimeSettingTaggerContextTokens:      {},
-	runtimeSettingTaggerTimeout:            {},
 	runtimeSettingLLMHealthCheckInterval:   {},
 	runtimeSettingMessageGatewayURL:        {},
 	runtimeSettingMessageGatewayAccount:    {},
@@ -317,12 +313,7 @@ type RuntimeSettings struct {
 	MessageGatewayAccount                 string
 	MessageGatewayAccountToken            string
 	MessageGatewayTimeout                 time.Duration
-	TaggerLLMAPIKey                       string
-	TaggerLLMBaseURL                      string
-	TaggerLLMModel                        string
 	TaggerAgentPoolSize                   int
-	TaggerContextTokens                   int
-	TaggerTimeout                         time.Duration
 	LLMModelHealthCheckInterval           time.Duration
 	DingTalk                              DingTalkRuntimeSettings
 }
@@ -481,9 +472,13 @@ func loadRuntimeSettingsValues(path string, template runtimeSettingsTemplate) (m
 		values[item.Name] = normalized
 	}
 	for name := range values {
-		if _, ok := expected[name]; !ok {
-			return nil, fmt.Errorf("runtime settings file %s contains unknown item %s", path, name)
+		if _, ok := expected[name]; ok {
+			continue
 		}
+		if _, ok := deprecatedRuntimeSettings[name]; ok {
+			continue
+		}
+		return nil, fmt.Errorf("runtime settings file %s contains unknown item %s", path, name)
 	}
 	return values, nil
 }
@@ -570,18 +565,8 @@ func loadRuntimeSettings(q interface{ QueryRow(string, ...any) *sql.Row }) (Runt
 			settings.MessageGatewayAccountToken = normalized
 		case runtimeSettingMessageGatewayTimeout:
 			settings.MessageGatewayTimeout, err = time.ParseDuration(normalized)
-		case runtimeSettingTaggerLLMAPIKey:
-			settings.TaggerLLMAPIKey = normalized
-		case runtimeSettingTaggerLLMBaseURL:
-			settings.TaggerLLMBaseURL = normalized
-		case runtimeSettingTaggerLLMModel:
-			settings.TaggerLLMModel = normalized
 		case runtimeSettingTaggerPoolSize:
 			settings.TaggerAgentPoolSize, err = strconv.Atoi(normalized)
-		case runtimeSettingTaggerContextTokens:
-			settings.TaggerContextTokens, err = strconv.Atoi(normalized)
-		case runtimeSettingTaggerTimeout:
-			settings.TaggerTimeout, err = time.ParseDuration(normalized)
 		case runtimeSettingLLMHealthCheckInterval:
 			settings.LLMModelHealthCheckInterval, err = time.ParseDuration(normalized)
 		case runtimeSettingDingTalkNotifyEnabled:
@@ -798,43 +783,12 @@ func validateRuntimeSettingValue(name, raw string) (string, error) {
 			return "", fmt.Errorf("%w: %s must be positive", ErrConfigValueInvalid, name)
 		}
 		return formatRuntimeDuration(duration), nil
-	case runtimeSettingTaggerLLMAPIKey:
-		return value, nil
-	case runtimeSettingTaggerLLMBaseURL:
-		if value == "" {
-			return "", nil
-		}
-		parsed, err := url.Parse(value)
-		if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
-			return "", fmt.Errorf("%w: %s must be an HTTP(S) URL", ErrConfigValueInvalid, name)
-		}
-		if parsed.RawQuery != "" || parsed.Fragment != "" {
-			return "", fmt.Errorf("%w: %s must not contain a query or fragment", ErrConfigValueInvalid, name)
-		}
-		return value, nil
-	case runtimeSettingTaggerLLMModel:
-		return value, nil
 	case runtimeSettingTaggerPoolSize:
 		size, err := strconv.Atoi(value)
 		if err != nil || size <= 0 {
 			return "", fmt.Errorf("%w: %s must be a positive integer", ErrConfigValueInvalid, name)
 		}
 		return strconv.Itoa(size), nil
-	case runtimeSettingTaggerContextTokens:
-		tokens, err := strconv.Atoi(value)
-		if err != nil || tokens <= 0 {
-			return "", fmt.Errorf("%w: %s must be a positive integer", ErrConfigValueInvalid, name)
-		}
-		return strconv.Itoa(tokens), nil
-	case runtimeSettingTaggerTimeout:
-		duration, err := parseRuntimeDuration(name, value)
-		if err != nil {
-			return "", err
-		}
-		if duration <= 0 {
-			return "", fmt.Errorf("%w: %s must be positive", ErrConfigValueInvalid, name)
-		}
-		return formatRuntimeDuration(duration), nil
 	case runtimeSettingLLMHealthCheckInterval:
 		duration, err := parseRuntimeDuration(name, value)
 		if err != nil {
@@ -913,9 +867,6 @@ func runtimeSettingIsOptional(name string) bool {
 	switch name {
 	case runtimeSettingMessageGatewayURL,
 		runtimeSettingMessageGatewayToken,
-		runtimeSettingTaggerLLMAPIKey,
-		runtimeSettingTaggerLLMBaseURL,
-		runtimeSettingTaggerLLMModel,
 		runtimeSettingDingTalkBaseURL,
 		runtimeSettingDingTalkAppCode,
 		runtimeSettingDingTalkAppKey,
@@ -930,7 +881,6 @@ func runtimeSettingIsOptional(name string) bool {
 
 func runtimeSettingIsWriteOnly(name string) bool {
 	return name == runtimeSettingMessageGatewayToken ||
-		name == runtimeSettingTaggerLLMAPIKey ||
 		name == runtimeSettingDingTalkAppSecret
 }
 

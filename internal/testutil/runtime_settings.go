@@ -12,12 +12,7 @@ func RuntimeSettingsValues() map[string]string {
 	return map[string]string{
 		"SYNC_POLL_INTERVAL":                        "10s",
 		"STAFF_VERSION":                             "0",
-		"TAGGER_LLM_API_KEY":                        "",
-		"TAGGER_LLM_BASE_URL":                       "",
-		"TAGGER_LLM_MODEL":                          "",
 		"TAGGER_AGENT_POOL_SIZE":                    "4",
-		"TAGGER_CONTEXT_TOKENS":                     "32000",
-		"TAGGER_TIMEOUT":                            "30s",
 		"LLM_MODEL_HEALTH_CHECK_INTERVAL":           "1m",
 		"RECORD_ACTION_WINDOW":                      "5m",
 		"RECORD_PHOTO_MAX_COUNT":                    "9",

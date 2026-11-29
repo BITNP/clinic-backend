@@ -317,52 +317,6 @@ func TestConfigHandler_WriteOnlyValueIsOmitted(t *testing.T) {
 	}
 }
 
-func TestConfigHandler_TaggerAPIKeyStaysWriteOnly(t *testing.T) {
-	r, svc, db := setupConfigHandlerRouter(t, authhandler.RoleSuperAdmin)
-	if err := svc.EnsureRuntimeSettings(); err != nil {
-		t.Fatalf("seed runtime settings: %v", err)
-	}
-
-	var item configmodel.ClinicConfigItem
-	if err := db.Where("name = ?", "TAGGER_LLM_API_KEY").First(&item).Error; err != nil {
-		t.Fatalf("get tagger API key item: %v", err)
-	}
-	value := "legacy-provider-key"
-	if _, err := svc.UpdateItem(item.ID, configservice.UpdateItemInput{Value: &value}); err != nil {
-		t.Fatalf("seed tagger API key: %v", err)
-	}
-	path := "/api/admin/config/items/" + testutil.Itoa(item.ID)
-
-	w := testutil.DoRequest(t, r, http.MethodGet, "/api/admin/config", nil)
-	if w.Code != http.StatusOK {
-		t.Fatalf("list catalog: %d %s", w.Code, w.Body)
-	}
-	if strings.Contains(w.Body.String(), "legacy-provider-key") {
-		t.Fatalf("catalog exposed tagger API key: %s", w.Body)
-	}
-
-	w = testutil.DoRequest(t, r, http.MethodPut, path, map[string]any{"value": "replacement-provider-key"})
-	if w.Code != http.StatusOK {
-		t.Fatalf("update tagger API key: %d %s", w.Code, w.Body)
-	}
-	if strings.Contains(w.Body.String(), "replacement-provider-key") || strings.Contains(w.Body.String(), `"value":`) {
-		t.Fatalf("update response exposed tagger API key: %s", w.Body)
-	}
-	stored, err := svc.GetItem(item.ID)
-	if err != nil || stored.Value != "replacement-provider-key" {
-		t.Fatalf("stored tagger API key = %q, error = %v", stored.Value, err)
-	}
-
-	w = testutil.DoRequest(t, r, http.MethodPut, path, map[string]any{"writeonly": false})
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("declassify tagger API key: %d %s", w.Code, w.Body)
-	}
-	w = testutil.DoRequest(t, r, http.MethodDelete, path, nil)
-	if w.Code != http.StatusBadRequest {
-		t.Fatalf("delete built-in tagger API key: %d %s", w.Code, w.Body)
-	}
-}
-
 func TestConfigHandler_MessageGatewayTokenStaysWriteOnly(t *testing.T) {
 	r, svc, db := setupConfigHandlerRouter(t, authhandler.RoleSuperAdmin)
 	if err := svc.EnsureRuntimeSettings(); err != nil {
@@ -528,12 +482,7 @@ func TestConfigHandler_AdminItemRoleScope(t *testing.T) {
 
 func TestConfigHandler_SuperAdminOnlyRuntimeSettings(t *testing.T) {
 	superAdminOnly := map[string]struct{}{
-		"TAGGER_LLM_API_KEY":              {},
-		"TAGGER_LLM_BASE_URL":             {},
-		"TAGGER_LLM_MODEL":                {},
 		"TAGGER_AGENT_POOL_SIZE":          {},
-		"TAGGER_CONTEXT_TOKENS":           {},
-		"TAGGER_TIMEOUT":                  {},
 		"LLM_MODEL_HEALTH_CHECK_INTERVAL": {},
 		"MESSAGE_GATEWAY_URL":             {},
 		"MESSAGE_GATEWAY_ACCOUNT":         {},
@@ -571,11 +520,11 @@ func TestConfigHandler_SuperAdminOnlyRuntimeSettings(t *testing.T) {
 		}
 	}
 
-	var taggerKey configmodel.ClinicConfigItem
-	if err := db.Where("name = ?", "TAGGER_LLM_API_KEY").First(&taggerKey).Error; err != nil {
-		t.Fatalf("get tagger API key item: %v", err)
+	var healthInterval configmodel.ClinicConfigItem
+	if err := db.Where("name = ?", "LLM_MODEL_HEALTH_CHECK_INTERVAL").First(&healthInterval).Error; err != nil {
+		t.Fatalf("get model health interval item: %v", err)
 	}
-	path := "/api/admin/config/items/" + testutil.Itoa(taggerKey.ID)
+	path := "/api/admin/config/items/" + testutil.Itoa(healthInterval.ID)
 	if w := testutil.DoRequest(t, r, http.MethodGet, path, nil); w.Code != http.StatusNotFound {
 		t.Fatalf("admin get superadmin-only item: %d %s", w.Code, w.Body)
 	}
@@ -595,8 +544,8 @@ func TestConfigHandler_SuperAdminOnlyRuntimeSettings(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &catalog); err != nil {
 		t.Fatalf("decode superadmin catalog: %v", err)
 	}
-	if len(catalog.Items) != 41 {
-		t.Errorf("superadmin catalog item count = %d, want 41", len(catalog.Items))
+	if len(catalog.Items) != 36 {
+		t.Errorf("superadmin catalog item count = %d, want 36", len(catalog.Items))
 	}
 }
 

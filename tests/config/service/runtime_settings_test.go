@@ -232,19 +232,8 @@ func TestConfigService_EnsureRuntimeSettingsSeedsDefaults(t *testing.T) {
 	if settings.ServiceDateCompletionReminderTemplate != configservice.DefaultServiceDateCompletionReminderTemplate {
 		t.Errorf("ServiceDateCompletionReminderTemplate = %q", settings.ServiceDateCompletionReminderTemplate)
 	}
-	if settings.TaggerLLMAPIKey != "" {
-		t.Errorf("TaggerLLMAPIKey = %q, want empty", settings.TaggerLLMAPIKey)
-	}
-	if settings.TaggerLLMBaseURL != "" || settings.TaggerLLMModel != "" {
-		t.Errorf("tagger endpoint defaults = %q, %q; want empty", settings.TaggerLLMBaseURL, settings.TaggerLLMModel)
-	}
-	if settings.TaggerAgentPoolSize != 4 || settings.TaggerContextTokens != 32000 || settings.TaggerTimeout != 30*time.Second {
-		t.Errorf(
-			"tagger runtime defaults = size %d, context %d, timeout %v",
-			settings.TaggerAgentPoolSize,
-			settings.TaggerContextTokens,
-			settings.TaggerTimeout,
-		)
+	if settings.TaggerAgentPoolSize != 4 {
+		t.Errorf("TaggerAgentPoolSize = %d, want 4", settings.TaggerAgentPoolSize)
 	}
 	if settings.LLMModelHealthCheckInterval != time.Minute {
 		t.Errorf("LLMModelHealthCheckInterval = %v, want 1m", settings.LLMModelHealthCheckInterval)
@@ -282,8 +271,8 @@ func TestConfigService_EnsureRuntimeSettingsSeedsDefaults(t *testing.T) {
 	if err := db.Model(&configmodel.ClinicConfigItem{}).Count(&itemCount).Error; err != nil {
 		t.Fatalf("count items: %v", err)
 	}
-	if groupCount != 5 || itemCount != 41 {
-		t.Errorf("seeded counts = %d groups, %d items; want 5 and 41", groupCount, itemCount)
+	if groupCount != 5 || itemCount != 36 {
+		t.Errorf("seeded counts = %d groups, %d items; want 5 and 36", groupCount, itemCount)
 	}
 	for name, want := range map[string]string{
 		"SERVICE_DATE_REMINDER_TEMPLATE":            "提醒审批工单消息模板",
@@ -319,13 +308,6 @@ func TestConfigService_EnsureRuntimeSettingsSeedsDefaults(t *testing.T) {
 		t.Fatalf("migrated no-show template = %q", noShowTemplate.Value)
 	}
 
-	var taggerKey configmodel.ClinicConfigItem
-	if err := db.Where("name = ?", "TAGGER_LLM_API_KEY").First(&taggerKey).Error; err != nil {
-		t.Fatalf("get tagger API key item: %v", err)
-	}
-	if taggerKey.Value != "" || !taggerKey.WriteOnly || taggerKey.IsRequired {
-		t.Errorf("tagger API key item = %+v", taggerKey)
-	}
 	var gatewayToken configmodel.ClinicConfigItem
 	if err := db.Where("name = ?", "MESSAGE_GATEWAY_ACCOUNT_TOKEN").First(&gatewayToken).Error; err != nil {
 		t.Fatalf("get gateway token item: %v", err)
@@ -358,20 +340,8 @@ func TestConfigService_EnsureRuntimeSettingsSeedsDefaults(t *testing.T) {
 	if poolSize.Unit != "并发" || poolSize.Hint == "" {
 		t.Errorf("tagger pool presentation metadata = %q, %q", poolSize.Unit, poolSize.Hint)
 	}
-	var contextTokens configmodel.ClinicConfigItem
-	if err := db.Where("name = ?", "TAGGER_CONTEXT_TOKENS").First(&contextTokens).Error; err != nil {
-		t.Fatalf("get tagger context tokens item: %v", err)
-	}
-	if contextTokens.Unit != "tokens" || contextTokens.Hint == "" {
-		t.Errorf("tagger context presentation metadata = %q, %q", contextTokens.Unit, contextTokens.Hint)
-	}
 	for _, name := range []string{
-		"TAGGER_LLM_API_KEY",
-		"TAGGER_LLM_BASE_URL",
-		"TAGGER_LLM_MODEL",
 		"TAGGER_AGENT_POOL_SIZE",
-		"TAGGER_CONTEXT_TOKENS",
-		"TAGGER_TIMEOUT",
 		"LLM_MODEL_HEALTH_CHECK_INTERVAL",
 		"MESSAGE_GATEWAY_URL",
 		"MESSAGE_GATEWAY_ACCOUNT",
@@ -421,12 +391,7 @@ func TestConfigService_EnsureRuntimeSettingsUsesExternalFileAndIgnoresEnvironmen
 	t.Setenv("MESSAGE_GATEWAY_ACCOUNT", "custom")
 	t.Setenv("MESSAGE_GATEWAY_ACCOUNT_TOKEN", "ignored-token")
 	t.Setenv("MESSAGE_GATEWAY_TIMEOUT", "9s")
-	t.Setenv("TAGGER_LLM_API_KEY", "ignored-environment-key")
-	t.Setenv("TAGGER_LLM_BASE_URL", "https://ignored.example/v1")
-	t.Setenv("TAGGER_LLM_MODEL", "ignored-model")
 	t.Setenv("TAGGER_AGENT_POOL_SIZE", "8")
-	t.Setenv("TAGGER_CONTEXT_TOKENS", "64000")
-	t.Setenv("TAGGER_TIMEOUT", "5s")
 
 	if err := svc.EnsureRuntimeSettings(); err != nil {
 		t.Fatalf("ensure runtime settings: %v", err)
@@ -449,10 +414,7 @@ func TestConfigService_EnsureRuntimeSettingsUsesExternalFileAndIgnoresEnvironmen
 		settings.ServiceDateReminderTemplate != configservice.DefaultServiceDateReminderTemplate ||
 		settings.ServiceDateCompletionReminderDelay != configservice.DefaultServiceDateCompletionReminderDelay ||
 		settings.ServiceDateCompletionReminderTemplate != configservice.DefaultServiceDateCompletionReminderTemplate ||
-		settings.TaggerLLMAPIKey != "" ||
-		settings.TaggerAgentPoolSize != 4 ||
-		settings.TaggerContextTokens != 32000 ||
-		settings.TaggerTimeout != 30*time.Second {
+		settings.TaggerAgentPoolSize != 4 {
 		t.Errorf("JSON defaults = %+v", settings)
 	}
 	if len(settings.ServiceDateReminderLeadTimes) != 2 ||
@@ -462,54 +424,44 @@ func TestConfigService_EnsureRuntimeSettingsUsesExternalFileAndIgnoresEnvironmen
 	}
 }
 
-func TestConfigService_SeedsTaggerAPIKeyFromExternalFile(t *testing.T) {
+func TestConfigService_IgnoresLegacyTaggerSettingsInExternalFile(t *testing.T) {
 	_, db := setupConfigServiceDB(t)
 	values := testutil.RuntimeSettingsValues()
-	values["TAGGER_LLM_API_KEY"] = "file-key"
+	values["TAGGER_LLM_API_KEY"] = "legacy-key"
+	values["TAGGER_LLM_BASE_URL"] = "https://legacy.example/v1"
+	values["TAGGER_LLM_MODEL"] = "legacy-model"
+	values["TAGGER_CONTEXT_TOKENS"] = "24000"
+	values["TAGGER_TIMEOUT"] = "12s"
 	runtimeFile := testutil.WriteRuntimeSettingsFile(t, values)
 	svc := configservice.NewConfigServiceWithRuntimeSettingsFile(testutil.RawDB(t, db), runtimeFile)
 	if err := svc.EnsureRuntimeSettings(); err != nil {
-		t.Fatalf("ensure runtime settings: %v", err)
+		t.Fatalf("ensure runtime settings with legacy keys: %v", err)
 	}
-
-	var item configmodel.ClinicConfigItem
-	if err := db.Where("name = ?", "TAGGER_LLM_API_KEY").First(&item).Error; err != nil {
-		t.Fatalf("get tagger API key item: %v", err)
-	}
-	if item.Value != "file-key" || !item.WriteOnly || item.IsRequired {
-		t.Errorf("seeded tagger API key item = %+v", item)
-	}
-
-	settings, err := svc.LoadRuntimeSettings()
-	if err != nil {
+	if _, err := svc.LoadRuntimeSettings(); err != nil {
 		t.Fatalf("load runtime settings: %v", err)
 	}
-	if settings.TaggerLLMAPIKey != "file-key" {
-		t.Errorf("TaggerLLMAPIKey = %q, want file-key", settings.TaggerLLMAPIKey)
-	}
 
-	values["TAGGER_LLM_API_KEY"] = "replacement-key"
-	replacementFile := testutil.WriteRuntimeSettingsFile(t, values)
-	replacementSvc := configservice.NewConfigServiceWithRuntimeSettingsFile(testutil.RawDB(t, db), replacementFile)
-	if err := replacementSvc.EnsureRuntimeSettings(); err != nil {
-		t.Fatalf("ensure runtime settings second time: %v", err)
-	}
-	if err := db.Where("name = ?", "TAGGER_LLM_API_KEY").First(&item).Error; err != nil {
-		t.Fatalf("get tagger API key item after reseed: %v", err)
-	}
-	if item.Value != "file-key" {
-		t.Errorf("tagger API key = %q, want existing file-key", item.Value)
+	for _, name := range []string{
+		"TAGGER_LLM_API_KEY",
+		"TAGGER_LLM_BASE_URL",
+		"TAGGER_LLM_MODEL",
+		"TAGGER_CONTEXT_TOKENS",
+		"TAGGER_TIMEOUT",
+	} {
+		var count int64
+		if err := db.Model(&configmodel.ClinicConfigItem{}).Where("name = ?", name).Count(&count).Error; err != nil {
+			t.Fatalf("count %s: %v", name, err)
+		}
+		if count != 0 {
+			t.Errorf("%s was seeded from a deprecated runtime settings file key", name)
+		}
 	}
 }
 
 func TestConfigService_SeedsMissingItemsFromLegacyValuesOnce(t *testing.T) {
 	svc, db := setupConfigServiceDB(t)
 	initial := map[string]string{
-		"TAGGER_LLM_BASE_URL":            "https://legacy.example/v1",
-		"TAGGER_LLM_MODEL":               "legacy-model",
 		"TAGGER_AGENT_POOL_SIZE":         "6",
-		"TAGGER_CONTEXT_TOKENS":          "24000",
-		"TAGGER_TIMEOUT":                 "12s",
 		"RECORD_PHOTO_MAX_SIZE_BYTES":    "2048",
 		"SERVICE_DATE_REMINDER_TEMPLATE": "旧模板 {{.Room}}",
 		"MESSAGE_GATEWAY_URL":            "https://legacy.example",
@@ -600,14 +552,6 @@ func TestConfigService_RequiresCompleteExternalRuntimeSettingsFile(t *testing.T)
 			},
 		},
 		{
-			name: "invalid tagger URL",
-			path: func(t *testing.T) string {
-				values := testutil.RuntimeSettingsValues()
-				values["TAGGER_LLM_BASE_URL"] = "api.example.com/v1"
-				return testutil.WriteRuntimeSettingsFile(t, values)
-			},
-		},
-		{
 			name: "invalid tagger pool size",
 			path: func(t *testing.T) string {
 				values := testutil.RuntimeSettingsValues()
@@ -616,18 +560,10 @@ func TestConfigService_RequiresCompleteExternalRuntimeSettingsFile(t *testing.T)
 			},
 		},
 		{
-			name: "invalid tagger context",
+			name: "too short health check interval",
 			path: func(t *testing.T) string {
 				values := testutil.RuntimeSettingsValues()
-				values["TAGGER_CONTEXT_TOKENS"] = "-1"
-				return testutil.WriteRuntimeSettingsFile(t, values)
-			},
-		},
-		{
-			name: "invalid tagger timeout",
-			path: func(t *testing.T) string {
-				values := testutil.RuntimeSettingsValues()
-				values["TAGGER_TIMEOUT"] = "0s"
+				values["LLM_MODEL_HEALTH_CHECK_INTERVAL"] = "5s"
 				return testutil.WriteRuntimeSettingsFile(t, values)
 			},
 		},
@@ -850,28 +786,28 @@ func TestConfigService_ValidatesKnownRuntimeSettings(t *testing.T) {
 		t.Fatalf("expected fixed value-type error, got %v", err)
 	}
 
-	taggerKey, err := svc.CreateItem(configservice.CreateItemInput{
-		Name:        "TAGGER_LLM_API_KEY",
-		Value:       "provider-key",
+	gatewayToken, err := svc.CreateItem(configservice.CreateItemInput{
+		Name:        "MESSAGE_GATEWAY_ACCOUNT_TOKEN",
+		Value:       "gateway-token",
 		ValueType:   configmodel.ConfigValueTypeString,
-		DisplayName: "Tagger API Key",
+		DisplayName: "Gateway Token",
 		RoleLevel:   configmodel.ConfigRoleLevelSuperAdmin,
 		WriteOnly:   true,
 		GroupID:     group.ID,
 	})
 	if err != nil {
-		t.Fatalf("create tagger API key setting: %v", err)
+		t.Fatalf("create gateway token setting: %v", err)
 	}
 	required = true
-	if _, err := svc.UpdateItem(taggerKey.ID, configservice.UpdateItemInput{IsRequired: &required}); !errors.Is(err, configservice.ErrConfigInvalidInput) {
-		t.Fatalf("expected optional tagger key error, got %v", err)
+	if _, err := svc.UpdateItem(gatewayToken.ID, configservice.UpdateItemInput{IsRequired: &required}); !errors.Is(err, configservice.ErrConfigInvalidInput) {
+		t.Fatalf("expected optional gateway token error, got %v", err)
 	}
 	writeOnly := false
-	if _, err := svc.UpdateItem(taggerKey.ID, configservice.UpdateItemInput{WriteOnly: &writeOnly}); !errors.Is(err, configservice.ErrConfigInvalidInput) {
-		t.Fatalf("expected write-only tagger key error, got %v", err)
+	if _, err := svc.UpdateItem(gatewayToken.ID, configservice.UpdateItemInput{WriteOnly: &writeOnly}); !errors.Is(err, configservice.ErrConfigInvalidInput) {
+		t.Fatalf("expected write-only gateway token error, got %v", err)
 	}
 	adminRole := configmodel.ConfigRoleLevelAdmin
-	if _, err := svc.UpdateItem(taggerKey.ID, configservice.UpdateItemInput{RoleLevel: &adminRole}); !errors.Is(err, configservice.ErrConfigInvalidInput) {
-		t.Fatalf("expected protected tagger role error, got %v", err)
+	if _, err := svc.UpdateItem(gatewayToken.ID, configservice.UpdateItemInput{RoleLevel: &adminRole}); !errors.Is(err, configservice.ErrConfigInvalidInput) {
+		t.Fatalf("expected protected gateway token role error, got %v", err)
 	}
 }
