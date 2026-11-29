@@ -5,12 +5,17 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	llmmodel "clinic-backend/internal/llm/model"
 	llmservice "clinic-backend/internal/llm/service"
+	"clinic-backend/internal/testutil"
+
+	"gorm.io/driver/sqlite"
+	"gorm.io/gorm"
 )
 
 const chatCompletionResponse = `{
@@ -87,6 +92,13 @@ func TestCheckModelRecordsUpAndDown(t *testing.T) {
 	if got := service.HealthOf(up.ID); got.Status != llmservice.HealthUp {
 		t.Errorf("stored up status = %q, want up", got.Status)
 	}
+	stored, err := service.GetModel(up.ID)
+	if err != nil {
+		t.Fatalf("reload checked model: %v", err)
+	}
+	if stored.LastCheckedAt == nil {
+		t.Error("last_checked_at was not persisted")
+	}
 
 	downHealth, err := service.CheckModel(context.Background(), down.ID)
 	if err != nil {
@@ -131,6 +143,13 @@ func TestUpdateModelInvalidatesHealth(t *testing.T) {
 	if got := service.HealthOf(model.ID); got.Status != llmservice.HealthUp {
 		t.Fatalf("status = %q, want up", got.Status)
 	}
+	checked, err := service.GetModel(model.ID)
+	if err != nil {
+		t.Fatalf("reload checked model: %v", err)
+	}
+	if checked.LastCheckedAt == nil {
+		t.Fatal("last_checked_at was not persisted")
+	}
 
 	if _, err := service.UpdateModel(model.ID, llmservice.UpdateModelInput{
 		Name:    "model",
@@ -141,6 +160,13 @@ func TestUpdateModelInvalidatesHealth(t *testing.T) {
 	}
 	if got := service.HealthOf(model.ID); got.Status != llmservice.HealthUnknown {
 		t.Fatalf("status after update = %q, want unknown", got.Status)
+	}
+	updated, err := service.GetModel(model.ID)
+	if err != nil {
+		t.Fatalf("reload updated model: %v", err)
+	}
+	if updated.LastCheckedAt != nil {
+		t.Errorf("last_checked_at = %v after update, want cleared", updated.LastCheckedAt)
 	}
 }
 
@@ -187,5 +213,61 @@ func TestCheckResultAfterEditIsDiscarded(t *testing.T) {
 
 	if got := service.HealthOf(model.ID); got.Status != llmservice.HealthUnknown {
 		t.Fatalf("stale check stored status %q, want unknown", got.Status)
+	}
+	stored, err := service.GetModel(model.ID)
+	if err != nil {
+		t.Fatalf("reload model: %v", err)
+	}
+	if stored.LastCheckedAt != nil {
+		t.Errorf("stale check stored last_checked_at %v, want nil", stored.LastCheckedAt)
+	}
+}
+
+func TestLastCheckedAtPersistsAcrossManagers(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "pool.db")
+	db, err := gorm.Open(sqlite.Open(path), &gorm.Config{})
+	if err != nil {
+		t.Fatalf("open database: %v", err)
+	}
+	if err := db.AutoMigrate(&llmmodel.ClinicLLMModel{}, &llmmodel.ClinicLLMPolicyItem{}); err != nil {
+		t.Fatalf("migrate llm models: %v", err)
+	}
+
+	server := chatServer(t)
+	first := llmservice.NewManager(testutil.RawDB(t, db))
+	model := mustCreateProviderModel(t, first, "primary", server.URL)
+	if _, err := first.CheckModel(context.Background(), model.ID); err != nil {
+		t.Fatalf("check model: %v", err)
+	}
+	checked, err := first.GetModel(model.ID)
+	if err != nil {
+		t.Fatalf("reload model: %v", err)
+	}
+	if checked.LastCheckedAt == nil {
+		t.Fatal("last_checked_at was not persisted")
+	}
+
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatalf("get sql database: %v", err)
+	}
+	if err := sqlDB.Close(); err != nil {
+		t.Fatalf("close database: %v", err)
+	}
+
+	reopened, err := gorm.Open(sqlite.Open(path), &gorm.Config{})
+	if err != nil {
+		t.Fatalf("reopen database: %v", err)
+	}
+	second := llmservice.NewManager(testutil.RawDB(t, reopened))
+	reloaded, err := second.GetModel(model.ID)
+	if err != nil {
+		t.Fatalf("reload model after restart: %v", err)
+	}
+	if reloaded.LastCheckedAt == nil {
+		t.Fatal("last_checked_at did not survive the restart")
+	}
+	if got := second.HealthOf(model.ID).Status; got != llmservice.HealthUnknown {
+		t.Errorf("status after restart = %q, want unknown", got)
 	}
 }

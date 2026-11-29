@@ -31,7 +31,7 @@ const (
 	// ConsumerTagger is the record tagger's model policy.
 	ConsumerTagger = "tagger"
 
-	modelColumns      = "id, name, api_key, base_url, model, reasoning_effort, context_window, timeout_seconds"
+	modelColumns      = "id, name, api_key, base_url, model, reasoning_effort, context_window, timeout_seconds, last_checked_at"
 	maxModelNameChars = 128
 	maxBaseURLChars   = 512
 	maxModelChars     = 128
@@ -198,7 +198,8 @@ func (m *Manager) UpdateModel(id uint, in UpdateModelInput) (llmmodel.ClinicLLMM
 	updated, err := scanModel(m.db.QueryRow(
 		`UPDATE clinic_llm_model
 		 SET name = $1, api_key = $2, base_url = $3, model = $4,
-		     reasoning_effort = $5, context_window = $6, timeout_seconds = $7
+		     reasoning_effort = $5, context_window = $6, timeout_seconds = $7,
+		     last_checked_at = NULL
 		 WHERE id = $8
 		 RETURNING `+modelColumns,
 		values.name, apiKey, values.baseURL, values.model,
@@ -534,6 +535,7 @@ func scanModel(row interface{ Scan(...any) error }) (llmmodel.ClinicLLMModel, er
 		effort         sql.NullString
 		contextWindow  sql.NullInt64
 		timeoutSeconds sql.NullInt64
+		lastCheckedAt  sql.NullTime
 	)
 	if err := row.Scan(
 		&model.ID,
@@ -544,6 +546,7 @@ func scanModel(row interface{ Scan(...any) error }) (llmmodel.ClinicLLMModel, er
 		&effort,
 		&contextWindow,
 		&timeoutSeconds,
+		&lastCheckedAt,
 	); err != nil {
 		return llmmodel.ClinicLLMModel{}, err
 	}
@@ -558,6 +561,10 @@ func scanModel(row interface{ Scan(...any) error }) (llmmodel.ClinicLLMModel, er
 	if timeoutSeconds.Valid {
 		value := int(timeoutSeconds.Int64)
 		model.TimeoutSeconds = &value
+	}
+	if lastCheckedAt.Valid {
+		value := lastCheckedAt.Time
+		model.LastCheckedAt = &value
 	}
 	return model, nil
 }

@@ -2,6 +2,7 @@ package handler
 
 import (
 	"net/http"
+	"time"
 
 	"clinic-backend/internal/httpx"
 	llmmodel "clinic-backend/internal/llm/model"
@@ -28,6 +29,7 @@ type modelResponse struct {
 	ReasoningEffort *llmmodel.ReasoningEffort `json:"reasoning_effort"`
 	ContextWindow   *int                      `json:"context_window"`
 	TimeoutSeconds  *int                      `json:"timeout_seconds"`
+	LastCheckedAt   *time.Time                `json:"last_checked_at"`
 	APIKeySet       bool                      `json:"api_key_set"`
 	Health          llmservice.Health         `json:"health"`
 }
@@ -70,6 +72,7 @@ func newModelResponse(model llmmodel.ClinicLLMModel, health llmservice.Health) m
 		ReasoningEffort: model.ReasoningEffort,
 		ContextWindow:   model.ContextWindow,
 		TimeoutSeconds:  model.TimeoutSeconds,
+		LastCheckedAt:   model.LastCheckedAt,
 		APIKeySet:       model.APIKey != "",
 		Health:          health,
 	}

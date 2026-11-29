@@ -41,6 +41,9 @@ type ClinicLLMModel struct {
 	ReasoningEffort *ReasoningEffort `gorm:"type:varchar(16);column:reasoning_effort" json:"reasoning_effort"`
 	ContextWindow   *int             `gorm:"column:context_window" json:"context_window"`
 	TimeoutSeconds  *int             `gorm:"column:timeout_seconds" json:"timeout_seconds"`
+	// LastCheckedAt is the persisted time of the last connectivity check. It
+	// survives restarts; the verdict itself is process-local.
+	LastCheckedAt *time.Time `gorm:"column:last_checked_at" json:"last_checked_at"`
 }
 
 // TableName overrides GORM's default pluralized table name.

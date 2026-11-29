@@ -268,6 +268,19 @@ func TestCheckModelReportsHealth(t *testing.T) {
 		t.Error("checked_at is missing")
 	}
 
+	pool := doJSON(t, r, http.MethodGet, "/api/admin/llm/pool", "")
+	var poolBody struct {
+		Models []struct {
+			LastCheckedAt *string `json:"last_checked_at"`
+		} `json:"models"`
+	}
+	if err := json.Unmarshal(pool.Body.Bytes(), &poolBody); err != nil {
+		t.Fatalf("decode pool: %v", err)
+	}
+	if len(poolBody.Models) != 1 || poolBody.Models[0].LastCheckedAt == nil {
+		t.Fatalf("pool last_checked_at = %#v, want a timestamp", poolBody.Models)
+	}
+
 	missing := doJSON(t, r, http.MethodPost, "/api/admin/llm/models/999/check", "")
 	if missing.Code != http.StatusNotFound {
 		t.Fatalf("missing model status = %d, want 404", missing.Code)

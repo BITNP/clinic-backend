@@ -132,8 +132,6 @@ func (m *Manager) checkModel(ctx context.Context, model llmmodel.ClinicLLMModel)
 	checkCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	checkedAt := time.Now()
-	health := Health{Status: HealthUp, CheckedAt: &checkedAt}
 	err := agent.CheckConnection(checkCtx, agent.ChatModelConfig{
 		APIKey:          model.APIKey,
 		BaseURL:         model.BaseURL,
@@ -141,9 +139,10 @@ func (m *Manager) checkModel(ctx context.Context, model llmmodel.ClinicLLMModel)
 		ReasoningEffort: reasoningEffortOf(model),
 		Timeout:         timeout,
 	})
+	checkedAt := time.Now()
+	health := Health{Status: HealthUp, CheckedAt: &checkedAt}
 	if err != nil {
 		health.Status = HealthDown
-		health.CheckedAt = &checkedAt
 		health.Error = truncate(cleanHealthError(err), healthErrorMaxChars)
 	}
 
@@ -154,6 +153,12 @@ func (m *Manager) checkModel(ctx context.Context, model llmmodel.ClinicLLMModel)
 	}
 	previous := m.health[model.ID]
 	m.health[model.ID] = health
+	if _, err := m.db.Exec(
+		"UPDATE clinic_llm_model SET last_checked_at = $1 WHERE id = $2",
+		checkedAt, model.ID,
+	); err != nil {
+		log.Printf("llm pool: store last check time for model %q failed: %v", model.Name, err)
+	}
 	m.mu.Unlock()
 
 	if previous.Status != health.Status {
@@ -179,6 +184,12 @@ func (m *Manager) invalidateHealth(id uint) {
 	defer m.mu.Unlock()
 	m.revisions[id]++
 	delete(m.health, id)
+	if _, err := m.db.Exec(
+		"UPDATE clinic_llm_model SET last_checked_at = NULL WHERE id = $1",
+		id,
+	); err != nil {
+		log.Printf("llm pool: clear last check time for model %d failed: %v", id, err)
+	}
 }
 
 func reasoningEffortOf(model llmmodel.ClinicLLMModel) string {
