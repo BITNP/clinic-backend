@@ -1380,6 +1380,7 @@ Model object:
 | `reasoning_effort` | string or null | `low`, `medium`, or `high`. `null` uses the provider default. |
 | `context_window` | integer or null | Session context budget in tokens, 1 to 1000000. `null` uses 32000. |
 | `timeout_seconds` | integer or null | Per-request timeout in seconds, 1 to 86400. `null` uses 30. |
+| `last_checked_at` | string or null | Persisted RFC 3339 time of the last connectivity check. Cleared when the model is edited; `null` before the first check. |
 | `api_key_set` | boolean | Whether an API key is stored. The key itself is never returned. |
 | `health` | object | Last observed connectivity; see below. |
 
@@ -1388,12 +1389,14 @@ Health object:
 | Field | Type | Description |
 | --- | --- | --- |
 | `status` | string | `up`, `down`, or `unknown`. |
-| `checked_at` | string or null | RFC 3339 time of the last successful or failed probe. |
+| `checked_at` | string or null | RFC 3339 time of the last probe in this process. `null` until the first check after a restart; the persisted equivalent is the model's `last_checked_at`. |
 | `error` | string | Provider error summary when `status` is `down`, omitted otherwise. |
 
-Health is runtime state. It is reset to `unknown` when the backend restarts or a
-model's configuration changes, and is refreshed by the backend health worker
-every `LLM_MODEL_HEALTH_CHECK_INTERVAL` and by explicit checks.
+The health verdict is runtime state: `status` and `error` reset to `unknown`
+when the backend restarts or a model's configuration changes. The last check
+time is persisted on the model as `last_checked_at`, so it survives restarts and
+is cleared when the model is edited. Checks run on
+`LLM_MODEL_HEALTH_CHECK_INTERVAL` and on explicit requests.
 
 Policy object:
 
@@ -1428,6 +1431,7 @@ every consumer policy.
       "reasoning_effort": null,
       "context_window": null,
       "timeout_seconds": null,
+      "last_checked_at": "2026-11-29T12:00:00Z",
       "api_key_set": true,
       "health": {"status": "up", "checked_at": "2026-11-29T12:00:00Z"}
     }

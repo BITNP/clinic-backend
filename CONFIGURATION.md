@@ -147,8 +147,10 @@ A model's `timeout_seconds` bounds both one provider call and waiting for an
 idle session. The API key is never returned by the API and is stored with the
 model. `LLM_MODEL_HEALTH_CHECK_INTERVAL` controls how often the backend probes
 every configured model with a minimal chat completion; the settings page also
-offers an immediate check. Health is process-local and starts as `unknown`
-after a restart.
+offers an immediate check. The verdict is process-local and starts as
+`unknown` after a restart. Each check stores its completion time on the model
+as `last_checked_at`, which survives restarts, is cleared when the model is
+edited, and is shown in the settings table.
 
 Switching models is planned before it is applied. The backend builds the
 candidate generation first, then swaps it in after in-flight tag jobs finish,
