@@ -140,6 +140,13 @@ Chinese, e.g. `该日期诊所停止营业`). Request-body binding failures use
   counter that clients poll (see *Sync*). A counter failure never fails the
   write.
 
+When PostgreSQL/SQLite replication is enabled, a mutation can return `500` with
+`database commit pending recovery` in its error message after its operation has
+been durably prepared. Recovery may still complete that mutation. Re-read the
+resource before retrying; replication deduplicates journal replay, not separate
+HTTP submissions. Photo append/replace preserves uploaded objects for such
+uncertain outcomes so recovered database rows retain their referenced files.
+
 ## Endpoints
 
 ### `GET /healthz`

@@ -4,14 +4,18 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"clinic-backend/internal/database"
 
 	_ "github.com/jackc/pgx/v5/stdlib"
 	_ "github.com/mattn/go-sqlite3"
@@ -445,4 +449,150 @@ func TestCanceledRequestDoesNotSwitchDatabase(t *testing.T) {
 		t.Fatal(m.Status())
 	}
 	requireCount(t, db, "SELECT COUNT(*) FROM clinic_parent WHERE name='initial'", 1)
+}
+
+func TestPendingCommitErrorAndRecoverySignal(t *testing.T) {
+	m, db, backup, _ := fixture(t)
+	if _, err := m.cfg.Primary.Exec(`CREATE FUNCTION reject_marker() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected marker fault'; END $$`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.cfg.Primary.Exec(`CREATE TRIGGER reject_marker BEFORE INSERT ON _clinic_applied FOR EACH ROW EXECUTE FUNCTION reject_marker()`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("UPDATE clinic_parent SET name='uncertain' WHERE id=1"); !errors.Is(err, database.ErrCommitPending) {
+		t.Fatalf("expected pending commit error, got %v", err)
+	}
+	requireCount(t, m.cfg.Primary, "SELECT COUNT(*) FROM clinic_parent WHERE name='initial'", 1)
+	requireCount(t, backup, "SELECT COUNT(*) FROM _clinic_journal", 1)
+	if err := m.Sync(context.Background()); err == nil {
+		t.Fatal("primary marker fault remains")
+	}
+	requireCount(t, db, "SELECT COUNT(*) FROM clinic_parent WHERE name='uncertain'", 1)
+	select {
+	case <-m.Recovered():
+	default:
+		t.Fatal("no recovery notification")
+	}
+	if _, err := m.cfg.Primary.Exec("DROP TRIGGER reject_marker ON _clinic_applied"); err != nil {
+		t.Fatal(err)
+	}
+	syncOK(t, m)
+	requireCount(t, m.cfg.Primary, "SELECT COUNT(*) FROM clinic_parent WHERE name='uncertain'", 1)
+}
+
+func TestBackgroundReplicationDuringConcurrentWrites(t *testing.T) {
+	m, db, backup, _ := fixture(t)
+	m.cfg.Interval = time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); m.Run(ctx) }()
+	var wg sync.WaitGroup
+	for i := range 20 {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			if _, err := db.Exec("INSERT INTO clinic_parent(name) VALUES($1)", fmt.Sprintf("background-%d", i)); err != nil {
+				t.Error(err)
+			}
+			_ = m.Status()
+		}(i)
+	}
+	wg.Wait()
+	cancel()
+	<-done
+	syncOK(t, m)
+	requireCount(t, backup, "SELECT COUNT(*) FROM clinic_parent", 21)
+	if m.Status().Pending != 0 {
+		t.Fatal(m.Status())
+	}
+}
+
+func TestProcessCrashAfterDurablePrepare(t *testing.T) {
+	if os.Getenv("CLINIC_REPLICA_CRASH_CHILD") == "1" {
+		pg, err := sql.Open("pgx", os.Getenv("CLINIC_REPLICA_CRASH_DSN"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		backup, err := sql.Open("sqlite3", os.Getenv("CLINIC_REPLICA_CRASH_PATH")+"?_journal_mode=WAL&_synchronous=FULL&_foreign_keys=on")
+		if err != nil {
+			t.Fatal(err)
+		}
+		backup.SetMaxOpenConns(1)
+		m, err := New(context.Background(), Config{Primary: pg, Backup: backup, Timeout: 5 * time.Second, Interval: time.Hour})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := m.Initialize(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if err := m.Ready(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		tx, err := m.start(context.Background(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.tx.Exec("UPDATE clinic_parent SET name='process crash' WHERE id=1"); err != nil {
+			t.Fatal(err)
+		}
+		changes, err := captured(context.Background(), tx.tx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		id, err := newID()
+		if err != nil {
+			t.Fatal(err)
+		}
+		payload, err := json.Marshal(batch{ID: id, Changes: changes})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := backup.Exec("INSERT INTO _clinic_journal(id,payload) VALUES($1,$2)", id, string(payload)); err != nil {
+			t.Fatal(err)
+		}
+		// Exit without any deferred rollback/close: the journal must survive, while
+		// PostgreSQL aborts the disconnected, uncommitted source transaction.
+		os.Exit(73)
+	}
+	m, _, backup, dsn := fixture(t)
+	var seq int
+	var name, path string
+	if err := backup.QueryRow("PRAGMA database_list").Scan(&seq, &name, &path); err != nil {
+		t.Fatal(err)
+	}
+	if err := backup.Close(); err != nil {
+		t.Fatal(err)
+	}
+	binary, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(binary, "-test.run=^TestProcessCrashAfterDurablePrepare$")
+	cmd.Env = append(os.Environ(), "CLINIC_REPLICA_CRASH_CHILD=1", "CLINIC_REPLICA_CRASH_DSN="+dsn, "CLINIC_REPLICA_CRASH_PATH="+path)
+	output, err := cmd.CombinedOutput()
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) || exitErr.ExitCode() != 73 {
+		t.Fatalf("child exit: %v: %s", err, output)
+	}
+	reopened, err := sql.Open("sqlite3", path+"?_journal_mode=WAL&_synchronous=FULL&_foreign_keys=on")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	reopened.SetMaxOpenConns(1)
+	cfg := m.cfg
+	cfg.Backup = reopened
+	recovered, err := New(context.Background(), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := recovered.Initialize(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := recovered.Ready(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	requireCount(t, cfg.Primary, "SELECT COUNT(*) FROM clinic_parent WHERE name='process crash'", 1)
+	requireCount(t, reopened, "SELECT COUNT(*) FROM clinic_parent WHERE name='process crash'", 1)
+	requireCount(t, reopened, "SELECT COUNT(*) FROM _clinic_journal", 0)
 }

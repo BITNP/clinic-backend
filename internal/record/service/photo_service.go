@@ -187,7 +187,11 @@ func (s *PhotoService) Append(ctx context.Context, recordID uint, upload PhotoUp
 		return nil
 	})
 	if err != nil {
-		s.deleteObjectQuietly(ctx, key)
+		// A durable prepare may later create/update the photo row. Keep the
+		// uploaded object until that outcome is reconciled.
+		if !errors.Is(err, database.ErrCommitPending) {
+			s.deleteObjectQuietly(ctx, key)
+		}
 		return recordmodel.ClinicRecordPhoto{}, err
 	}
 	return photo, nil
@@ -240,7 +244,11 @@ func (s *PhotoService) Replace(ctx context.Context, recordID uint, position int,
 		return nil
 	})
 	if err != nil {
-		s.deleteObjectQuietly(ctx, key)
+		// A durable prepare may later create/update the photo row. Keep the
+		// uploaded object until that outcome is reconciled.
+		if !errors.Is(err, database.ErrCommitPending) {
+			s.deleteObjectQuietly(ctx, key)
+		}
 		return recordmodel.ClinicRecordPhoto{}, err
 	}
 	if oldKey != key {

@@ -13,6 +13,8 @@ import (
 	"log"
 	"sync"
 	"time"
+
+	"clinic-backend/internal/database"
 )
 
 // Config contains startup-only replication settings. The caller owns both
@@ -59,6 +61,7 @@ type Manager struct {
 	cfg         Config
 	gate        chan struct{}
 	wake        chan struct{}
+	recovered   chan struct{}
 	mu          sync.RWMutex
 	status      Status
 	tables      []table
@@ -69,7 +72,8 @@ type Manager struct {
 }
 
 // New opens journal metadata. Initialize must be called before SQL is exposed.
-// Backup must be an on-disk SQLite database using WAL and synchronous=FULL.
+// Backup must be an on-disk SQLite database using WAL, synchronous=FULL,
+// and foreign_keys=ON.
 func New(ctx context.Context, cfg Config) (*Manager, error) {
 	if cfg.Primary == nil || cfg.Backup == nil {
 		return nil, errors.New("replication requires both databases")
@@ -77,7 +81,7 @@ func New(ctx context.Context, cfg Config) (*Manager, error) {
 	if cfg.Timeout <= 0 || cfg.Interval <= 0 {
 		return nil, errors.New("replication timeouts must be positive")
 	}
-	m := &Manager{cfg: cfg, gate: make(chan struct{}, 1), wake: make(chan struct{}, 1), status: Status{Active: "starting"}}
+	m := &Manager{cfg: cfg, gate: make(chan struct{}, 1), wake: make(chan struct{}, 1), recovered: make(chan struct{}, 1), status: Status{Active: "starting"}}
 	if err := m.localSchema(ctx); err != nil {
 		return nil, fmt.Errorf("open replication journal: %w", err)
 	}
@@ -108,6 +112,13 @@ func (m *Manager) localSchema(ctx context.Context) error {
 	}
 	if err := m.cfg.Backup.QueryRowContext(ctx, "PRAGMA synchronous").Scan(&synchronous); err != nil {
 		return err
+	}
+	var foreignKeys int
+	if err := m.cfg.Backup.QueryRowContext(ctx, "PRAGMA foreign_keys").Scan(&foreignKeys); err != nil {
+		return err
+	}
+	if foreignKeys != 1 {
+		return errors.New("backup requires foreign_keys=ON")
 	}
 	if mode != "wal" || synchronous != 2 {
 		return errors.New("backup requires journal_mode=WAL and synchronous=FULL")
@@ -259,7 +270,17 @@ func (m *Manager) Sync(ctx context.Context) error {
 	if err := m.lock(ctx); err != nil {
 		return err
 	}
-	defer m.unlock()
+	wasBlocked := m.blocked
+	defer func() {
+		recovered := wasBlocked && !m.blocked
+		m.unlock()
+		if recovered {
+			select {
+			case m.recovered <- struct{}{}:
+			default:
+			}
+		}
+	}()
 	if err := m.replay(ctx, m.cfg.Backup, false); err != nil {
 		m.blocked = true
 		m.setStatus(m.Status().Active, err)
@@ -421,7 +442,7 @@ func (t *transaction) Commit() error {
 		m.blocked = true
 		m.wakeSync()
 		m.setStatus(m.Status().Active, err)
-		return fmt.Errorf("persist replication journal: %w", err)
+		return fmt.Errorf("%w: persist replication journal: %w", database.ErrCommitPending, err)
 	}
 	if _, err = t.tx.ExecContext(t.ctx, "INSERT INTO _clinic_applied(id) VALUES($1)", id); err == nil {
 		_, err = t.tx.ExecContext(t.ctx, "DELETE FROM _clinic_capture")
@@ -439,6 +460,7 @@ func (t *transaction) Commit() error {
 		m.blocked = true
 		m.wakeSync()
 		m.setStatus(m.Status().Active, err)
+		err = fmt.Errorf("%w: %w", database.ErrCommitPending, err)
 	}
 	if err == nil {
 		m.mu.Lock()
@@ -519,3 +541,8 @@ func (m *Manager) backgroundSync(ctx context.Context) error {
 		}
 	}
 }
+
+// Recovered signals when an uncertain transaction has been reconciled and
+// managed database operations are available again. Notifications are coalesced.
+// Consumers must reload derived state; they must not repeat external effects.
+func (m *Manager) Recovered() <-chan struct{} { return m.recovered }
