@@ -200,6 +200,80 @@ During available SQLite fallback:
 curl "$BASE/healthz"
 ```
 
+### `GET /api/admin/infrastructure`
+
+**Description:** Read-only infrastructure diagnostics. Requires an authenticated
+admin or superadmin; staff access is forbidden. Checks the configured physical
+PostgreSQL and SQLite connections independently with `SELECT 1`, Redis with
+`PING`, and RustFS through authenticated access to the configured photo bucket
+(`HeadBucket`, no object writes). Checks run concurrently with a shared
+two-second deadline. The response is not cached and does not initiate database
+failover, replay, or synchronization. Results are a best-effort snapshot; the
+background worker can change database selection while checks run.
+
+**Request body / parameters:** None.
+
+**Response `200 OK`:** Returned even when dependencies are unavailable.
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `postgres`, `sqlite`, `redis`, `rustfs` | object | Component connectivity and selection. |
+| `<component>.status` | string | `up`, `down` (including timeout/authentication failure), or `not_configured`. |
+| `<component>.in_use` | boolean | Currently selected/configured for application use, independently of connectivity. Exactly one configured database is selected. Redis and RustFS stay selected during outages. |
+| `database_ready` | boolean | The selected database answered the check and the replication manager admits operations. False while blocked by journal recovery or when readiness inspection times out waiting for an active transaction. This is not a guarantee that a later write or external operation will succeed. |
+
+```json
+{
+  "postgres": {"status": "down", "in_use": false},
+  "sqlite": {"status": "up", "in_use": true},
+  "redis": {"status": "up", "in_use": true},
+  "rustfs": {"status": "up", "in_use": true},
+  "database_ready": true
+}
+```
+
+**Error responses:** `401 Unauthorized` for missing/invalid login; `403 Forbidden`
+for insufficient role; `500 Internal Server Error` if session/staff lookup fails.
+Authentication depends on the existing session and
+database infrastructure; use the machine endpoint below during dependency
+outages. `503 Service Unavailable` if the status collector is not configured.
+Responses never include credentials, connection strings, or raw probe errors.
+
+**curl**
+
+```bash
+curl "$BASE/api/admin/infrastructure" -b cookies.txt
+```
+
+### `GET /internal/infrastructure`
+
+**Description:** Machine-readable version of the admin infrastructure endpoint.
+Uses the same collector and response but authenticates using the startup-only
+`CLINIC_MONITOR_TOKEN`, independently of staff accounts, databases, Redis, and
+CAS. Disabled when that token is empty. This route is not made private by its
+name: configure network ingress separately if external access is undesired.
+
+**Request body / parameters:** None.
+
+| Header | Required | Description |
+| --- | --- | --- |
+| `Authorization` | yes | `Bearer <CLINIC_MONITOR_TOKEN>`. Query-string tokens are not accepted. |
+
+**Response `200 OK`:** Same component objects and `database_ready` field as
+`GET /api/admin/infrastructure`, including when all dependencies are down.
+
+**Error responses:** `401 Unauthorized` with `{"error":"unauthorized"}` for a
+missing or invalid bearer token; `404 Not Found` when the token is not configured;
+`503 Service Unavailable` if the collector is not configured. Responses include
+`Cache-Control: no-store`.
+
+**curl**
+
+```bash
+curl "$BASE/internal/infrastructure" \
+  -H "Authorization: Bearer $CLINIC_MONITOR_TOKEN"
+```
+
 ### `GET /login`
 
 **Description:** Starts or completes CAS login. Without a `ticket` it redirects

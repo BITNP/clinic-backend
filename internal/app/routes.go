@@ -1,6 +1,8 @@
 package app
 
 import (
+	"context"
+
 	"clinic-backend/internal/announcement"
 	authhandler "clinic-backend/internal/auth/handler"
 	"clinic-backend/internal/changes"
@@ -45,6 +47,8 @@ type RouterConfig struct {
 	SyncSvc        *changes.SyncService
 	RedisClient    *redis.Client
 	DatabaseHealth DatabaseHealthCheck
+	Infrastructure func(context.Context) InfrastructureStatus
+	MonitorToken   string
 }
 
 // NewRouter builds the backend HTTP route tree from cfg.
@@ -74,6 +78,8 @@ func NewRouter(cfg RouterConfig) *gin.Engine {
 		syncSvc:        cfg.SyncSvc,
 		redisClient:    cfg.RedisClient,
 		databaseHealth: cfg.DatabaseHealth,
+		infrastructure: cfg.Infrastructure,
+		monitorToken:   cfg.MonitorToken,
 	}.router()
 }
 
@@ -102,6 +108,8 @@ type routeHandlers struct {
 	syncSvc        *changes.SyncService
 	redisClient    *redis.Client
 	databaseHealth DatabaseHealthCheck
+	infrastructure func(context.Context) InfrastructureStatus
+	monitorToken   string
 }
 
 func (h routeHandlers) router() *gin.Engine {
@@ -110,6 +118,8 @@ func (h routeHandlers) router() *gin.Engine {
 
 	// ── Health ────────────────────────────────────────────────────────────
 	r.GET("/healthz", redisHealthHandler(h.redisClient, h.databaseHealth))
+	r.GET("/api/admin/infrastructure", h.adminAuth, authhandler.RequireAdmin, infrastructureHandler(h.infrastructure))
+	r.GET("/internal/infrastructure", monitorAuthentication(h.monitorToken), infrastructureHandler(h.infrastructure))
 
 	// ── Multimeter downloads ──────────────────────────────────────────────
 	r.GET("/api/downloads/stress-test-helper/download", h.multimeterH.Download)

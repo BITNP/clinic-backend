@@ -232,6 +232,17 @@ func (m *Manager) setStatus(active string, err error) {
 
 // Status returns a concurrency-safe snapshot of the last observed state.
 func (m *Manager) Status() Status { m.mu.RLock(); defer m.mu.RUnlock(); return m.status }
+
+// Readiness inspects whether operations are admitted without probing a database,
+// replaying the journal, or changing the selected database.
+func (m *Manager) Readiness(ctx context.Context) (Status, bool) {
+	if err := m.lock(ctx); err != nil {
+		return m.Status(), false
+	}
+	defer m.unlock()
+	return m.Status(), m.initialized && !m.blocked
+}
+
 func (m *Manager) pending(ctx context.Context) error {
 	var n int64
 	if err := m.cfg.Backup.QueryRowContext(ctx, "SELECT COUNT(*) FROM _clinic_journal").Scan(&n); err != nil {

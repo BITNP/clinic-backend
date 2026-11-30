@@ -347,6 +347,8 @@ func Run() {
 		SyncSvc:        syncSvc,
 		RedisClient:    redisClient,
 		DatabaseHealth: db.healthCheck(),
+		Infrastructure: db.infrastructureChecks(redisClient, storageSvc).Check,
+		MonitorToken:   os.Getenv("CLINIC_MONITOR_TOKEN"),
 		PhotoH:         photoH,
 		MultimeterH:    multimeterH,
 	})
