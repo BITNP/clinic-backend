@@ -28,13 +28,15 @@ import (
 )
 
 type applicationDatabase struct {
-	raw     *database.DB
-	primary *sql.DB
-	backup  *sql.DB
-	lock    *sql.DB
-	manager *replica.Manager
-	cancel  context.CancelFunc
-	done    chan struct{}
+	raw          *database.DB
+	primary      *sql.DB
+	backup       *sql.DB
+	lock         *sql.DB
+	manager      *replica.Manager
+	cancel       context.CancelFunc
+	done         chan struct{}
+	recoveryCtx  context.Context
+	recoveryDone chan struct{}
 }
 
 func openDatabase(ctx context.Context) (*applicationDatabase, error) {
@@ -203,6 +205,7 @@ func openConfiguredDatabase(ctx context.Context, getenv func(string) string) (_ 
 	resource.raw = database.Wrap(manager.Open(), database.DriverPostgres)
 	workerCtx, cancel := context.WithCancel(ctx)
 	resource.cancel = cancel
+	resource.recoveryCtx = workerCtx
 	resource.done = make(chan struct{})
 	go func() { defer close(resource.done); manager.Run(workerCtx) }()
 	return resource, nil
@@ -239,6 +242,9 @@ func (d *applicationDatabase) Close() {
 	if d.cancel != nil {
 		d.cancel()
 		<-d.done
+		if d.recoveryDone != nil {
+			<-d.recoveryDone
+		}
 		d.cancel = nil
 	}
 	if d.raw != nil && d.raw.DB != d.primary {
@@ -267,4 +273,43 @@ func (d *applicationDatabase) healthCheck() DatabaseHealthCheck {
 		}
 		return status, err
 	}
+}
+
+// watchRecovery refreshes in-memory settings outside the database gate. Config
+// mutations acquire their own mutex before SQL; callbacks under the gate would
+// reverse that order and deadlock. Close joins this watcher after cancellation.
+func (d *applicationDatabase) watchRecovery(reload func(context.Context) error) {
+	if d.manager == nil {
+		return
+	}
+	d.recoveryDone = make(chan struct{})
+
+	go func() {
+		defer close(d.recoveryDone)
+		// Refresh once on startup too: a previous process may have crashed
+		// after a durable prepare but before publishing cache invalidations.
+		for {
+			for {
+				if d.recoveryCtx.Err() != nil {
+					return
+				}
+				if err := reload(d.recoveryCtx); err == nil {
+					break
+				}
+				log.Printf("database recovery: derived state reload failed; retrying")
+				timer := time.NewTimer(time.Second)
+				select {
+				case <-d.recoveryCtx.Done():
+					timer.Stop()
+					return
+				case <-timer.C:
+				}
+			}
+			select {
+			case <-d.recoveryCtx.Done():
+				return
+			case <-d.manager.Recovered():
+			}
+		}
+	}()
 }

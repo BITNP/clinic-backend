@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -210,4 +211,51 @@ func TestDatabaseRuntimeConfigurationValidation(t *testing.T) {
 			t.Fatal("invalid settings accepted")
 		}
 	}
+}
+
+func TestRuntimeSettingsReloadAfterUncertainCommit(t *testing.T) {
+	settings := runtimeFixture(t)
+	r := openRuntime(t, settings)
+	defer r.Close()
+	config := configservice.NewConfigServiceWithRuntimeSettingsFile(r.raw, testutil.WriteRuntimeSettingsFile(t, testutil.RuntimeSettingsValues()))
+	if err := config.EnsureRuntimeSettings(); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.InitializeRuntime(nil); err != nil {
+		t.Fatal(err)
+	}
+	applied := make(chan int, 2)
+	config.SetRuntimeApplyHook(func(s configservice.RuntimeSettings) { applied <- s.StaffVersion })
+	r.watchRecovery(config.ReloadRuntime)
+	if err := r.manager.Sync(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	var id uint
+	if err := r.raw.QueryRow("SELECT id FROM clinic_config_item WHERE name='STAFF_VERSION'").Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	injectMarkerFailure(t, r)
+	value := "9"
+	if _, err := config.UpdateItem(id, configservice.UpdateItemInput{Value: &value}); !errors.Is(err, database.ErrCommitPending) {
+		t.Fatalf("expected uncertain commit: %v", err)
+	}
+
+	deadline := time.NewTimer(5 * time.Second)
+	defer deadline.Stop()
+	for config.Current().StaffVersion != 9 {
+		select {
+		case <-applied:
+		case <-deadline.C:
+			t.Fatal("recovered settings were not applied")
+		}
+	}
+
+	if config.Current().StaffVersion != 9 {
+		t.Fatal(config.Current().StaffVersion)
+	}
+	clearMarkerFailure(t, r)
+	if err := r.manager.Sync(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	runtimeCount(t, r.raw, "SELECT COUNT(*) FROM clinic_config_item WHERE name='STAFF_VERSION' AND value='9'", 1)
 }

@@ -207,6 +207,22 @@ func Run() {
 		dingtalkRuntime.Activate(settings)
 	})
 
+	db.watchRecovery(func(ctx context.Context) error {
+		if err := configSvc.ReloadRuntime(ctx); err != nil {
+			return err
+		}
+		groups, err := syncSvc.Snapshot(ctx)
+		if err != nil {
+			return err
+		}
+		for group := range groups {
+			if err := syncSvc.Bump(ctx, group); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+
 	sqlDB := rawDB.DB
 	announcementSvc := announcement.NewAnnouncementService(sqlDB)
 	announcementH := announcement.NewAnnouncementHandler(announcementSvc)

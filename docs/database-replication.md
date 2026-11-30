@@ -28,5 +28,27 @@ deletes, cascades and composite keys, rollback, durable prepare before source
 commit, duplicate replay, restart, journal-write failure, replay failure,
 interrupted snapshot, sequence high-water marks, schema mismatch and source
 identity mismatch. `go vet ./internal/database/replica` passes. These checks used
-an isolated local PostgreSQL container and synthetic data. Application integration
-and full-project verification are in progress.
+an isolated local PostgreSQL container and synthetic data. Application integration, `go test ./...`, `go test -race ./...`, and
+`go vet ./...` also pass with the integration DSN enabled. Final checks follow
+any subsequent fixes.
+
+Self-review findings addressed: uncertain commits now have an explicit sentinel
+error. Photo append/replace retains uploaded objects when recovery may still
+reference them. Fault injection tests verify both paths. Added a subprocess test
+that exits immediately after a durable journal prepare without closing either
+database; a fresh process replays the pending batch successfully. Added concurrent
+background replication coverage under the race checker. Runtime-derived settings
+are reloaded after recovery, with normal validation/application hooks. Startup
+and recovered uncertain writes invalidate client sync counters. Recovery hooks
+run outside the database gate to preserve the config-mutex/database lock order.
+
+The implementation keeps existing database modes unless `CLINIC_DB_BACKUP_PATH`
+is set. Existing PostgreSQL and SQLite drivers are reused; no new production
+dependency was added. Transaction preparation uses uncommitted source SQL and row
+capture, then a local durable flush before source commit. This avoids replacing
+all business services with a new command API. Journal replay is idempotent;
+separate HTTP submissions are not deduplicated. An uncertain request must be
+reconciled before retry, as described in API.md. Some external side effects
+normally performed after a successful request (such as immediate notifications)
+are not reconstructed by database replay. Retained objects from an uncertain
+photo replacement may require later orphan cleanup.

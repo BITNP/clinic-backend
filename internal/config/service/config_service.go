@@ -890,3 +890,28 @@ func normalizeConfigItemValue(
 	}
 	return normalizeValue(value, valueType, required)
 }
+
+// ReloadRuntime refreshes derived runtime state after journal recovery. It uses
+// one read transaction and the same validator/apply hook as a normal update.
+func (s *ConfigService) ReloadRuntime(ctx context.Context) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var settings RuntimeSettings
+	if err := database.WithTx(ctx, s.db.DB, func(tx *sql.Tx) error {
+		var err error
+		settings, err = loadRuntimeSettings(tx)
+		return err
+	}); err != nil {
+		return fmt.Errorf("reload recovered runtime settings: %w", err)
+	}
+	if s.validateRuntime != nil {
+		if err := s.validateRuntime(settings); err != nil {
+			return err
+		}
+	}
+	s.runtime.Store(&settings)
+	if s.applyRuntime != nil {
+		s.applyRuntime(settings)
+	}
+	return nil
+}
