@@ -102,11 +102,66 @@ remaining reserved settings are accessible to `admin`. They are seeded into the
 | `CLINIC_DB_DRIVER` | `sqlite` | `sqlite` or `postgres`. Any other value stops startup. |
 | `CLINIC_DB_DSN` | `clinic.db` | Database connection string. The dev compose default is `postgres://clinic:clinic@db:5432/clinic?sslmode=disable`; the prod default points at `host.containers.internal:5432`. |
 | `DB_SLOW_QUERY` | `500ms` | Slow-query log threshold. |
+| `CLINIC_DB_BACKUP_PATH` | empty (disabled) | Persistent local SQLite file used for PostgreSQL failover and the durable replication journal. Requires `CLINIC_DB_DRIVER=postgres`. |
+| `CLINIC_DB_SYNC_INTERVAL` | `30s` | Background journal replay and PostgreSQL recovery check interval. |
+| `CLINIC_DB_OPERATION_TIMEOUT` | `10s` | Maximum managed transaction/replay pass duration, including waiting for database coordination. PostgreSQL probes use at most one second, reserving time for fallback. |
+| `CLINIC_DB_STARTUP_TIMEOUT` | `2m` | Deadline for startup recovery, migrations and the initial snapshot. |
 | `CLINIC_TIMEZONE` | `UTC+8` | Timezone for appointment day boundaries and announcement times. |
 | `REDIS_ADDR` | — (required) | Redis for sync counters and the revert journal. The backend refuses to start without a reachable Redis. |
 | `REDIS_PASSWORD` | empty | Redis password. In the production compose stack it is also applied to the bundled Redis service. |
 | `REDIS_DB` | `0` | Redis database number. |
 | `TZ` | unset (prod compose: `Asia/Shanghai`) | Container-local timezone; `CLINIC_TIMEZONE` controls application day boundaries. |
+
+### PostgreSQL failover to SQLite
+
+Set `CLINIC_DB_BACKUP_PATH` to enable replication. For a native process, use a
+persistent path such as `/var/lib/clinic/clinic-backup.db`. Containers must mount
+its parent directory as a persistent volume; the container writable layer is
+not sufficient. The directory contains the SQLite database, `-wal`, `-shm` and
+`.lock` companions. Keep them together and restrict access: they contain the same
+sensitive data as PostgreSQL. Do not copy or delete these files while running.
+The backend creates the directory/files with private permissions and rejects a
+second local process using the same backup path.
+
+PostgreSQL remains preferred. Every successful application mutation is captured
+as concrete row changes with explicit IDs. Before PostgreSQL commits, the
+transaction batch is flushed into SQLite with `synchronous=FULL`. Background
+replay applies batches atomically and removes them after both databases have
+acknowledged them. During fallback, SQLite changes and their pending journal
+batch commit together. Replay IDs prevent applying an uncertain commit twice.
+This is application replication; SQLite's own WAL is used for local durability.
+
+On first startup PostgreSQL must be reachable: migrations and a consistent
+snapshot complete before serving requests. Later startups replay pending changes
+before migrations and refresh the snapshot. With PostgreSQL unavailable, startup
+uses the last completed snapshot plus all pending batches; an incompatible
+application schema or corrupt/uninitialized backup stops startup. Do not deploy
+a schema-changing binary during a PostgreSQL outage.
+
+On a connection failure, the backend finishes/aborts the current transaction,
+catches SQLite up, and admits subsequent operations there. In-flight operations
+can return an error. When PostgreSQL returns, background replay catches it up,
+then the coordinator drains the tail before switching back. Requests can wait
+or time out during catchup. Ordinary validation/constraint errors do not trigger
+failover. A journal or replay error retains pending data and may stop database
+operations until recovery succeeds. Never acknowledge a write without a durable
+journal. A prepared operation whose commit outcome is unknown will be completed
+during recovery even if its caller saw an error; clients must reconcile state
+before retrying a mutation. HTTP responses and external messages/uploads are not
+replayed by the database journal.
+
+Exactly one backend writer is supported. All SQL transactions are serialized to
+preserve replay order; results are buffered in memory. Background synchronization
+yields between transaction batches. Size timeouts for the largest transaction
+and initial snapshot, and benchmark the workload before deployment. Direct SQL
+writes, the standalone benchmark seeder, and multiple backend instances bypass
+this guarantee. Only application tables (`clinic_*` and `auth_session`) are
+replicated; unexpected legacy tables/columns that SQLite cannot represent cause
+initialization to fail rather than silently drop data. A source identity stored
+with the snapshot prevents recovery against a different PostgreSQL database.
+Independent backups are still needed for deletion, disk loss and corruption.
+
+Implementation and verification notes: [database replication](docs/database-replication.md).
 
 ### Records
 

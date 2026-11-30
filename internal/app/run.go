@@ -36,8 +36,6 @@ import (
 	staffhandler "clinic-backend/internal/staff/handler"
 	staffservice "clinic-backend/internal/staff/service"
 	taggingservice "clinic-backend/internal/tagging/service"
-
-	"gorm.io/gorm"
 )
 
 const (
@@ -80,7 +78,12 @@ func Run() {
 		}
 	}
 
-	db, rawDB := openDatabase()
+	db, err := openDatabase(ctx)
+	if err != nil {
+		log.Fatalf("database startup: %v", err)
+	}
+	defer db.Close()
+	rawDB := db.raw
 	llmSvc := llmservice.NewManager(rawDB)
 	journalSvc := journal.NewService(rawDB)
 	journalH := journalhandler.NewHandler(journalSvc)
@@ -204,10 +207,7 @@ func Run() {
 		dingtalkRuntime.Activate(settings)
 	})
 
-	sqlDB, err := db.DB()
-	if err != nil {
-		log.Fatalf("get SQL database: %v", err)
-	}
+	sqlDB := rawDB.DB
 	announcementSvc := announcement.NewAnnouncementService(sqlDB)
 	announcementH := announcement.NewAnnouncementHandler(announcementSvc)
 	multimeterH := multimeter.NewHandler(multimeterStorageSvc)
@@ -330,6 +330,7 @@ func Run() {
 		ClientAuth:     clientAuth,
 		SyncSvc:        syncSvc,
 		RedisClient:    redisClient,
+		DatabaseHealth: db.healthCheck(),
 		PhotoH:         photoH,
 		MultimeterH:    multimeterH,
 	})
@@ -509,13 +510,4 @@ func Run() {
 	}
 }
 
-func closeDatabase(db *gorm.DB) {
-	sqlDB, err := db.DB()
-	if err != nil {
-		log.Printf("database close error: %v", err)
-		return
-	}
-	if err := sqlDB.Close(); err != nil {
-		log.Printf("database close error: %v", err)
-	}
-}
+func closeDatabase(db *applicationDatabase) { db.Close() }

@@ -38,7 +38,7 @@ func (s *SessionService) Create(staffID int, role, casTicket string) (sessionTok
 		return "", "", err
 	}
 
-	now := time.Now()
+	now := time.Now().UTC()
 	_, err = s.db.Exec(`INSERT INTO auth_session
 		(token_hash, staff_id, role, csrf_token_hash, cas_ticket, expires_at, created_at)
 		VALUES ($1, $2, $3, $4, $5, $6, $7)`,
@@ -55,7 +55,7 @@ func (s *SessionService) Get(token string) (authmodel.AuthSession, error) {
 	var casTicket sql.NullString
 	var createdAt sql.NullTime
 	err := s.db.QueryRow(`SELECT id, token_hash, staff_id, role, csrf_token_hash, cas_ticket, expires_at, created_at
-		FROM auth_session WHERE token_hash = $1 AND expires_at > $2`, hashToken(token), time.Now()).
+		FROM auth_session WHERE token_hash = $1 AND expires_at > $2`, hashToken(token), time.Now().UTC()).
 		Scan(&sess.ID, &sess.TokenHash, &sess.StaffID, &sess.Role, &sess.CSRFTokenHash, &casTicket, &sess.ExpiresAt, &createdAt)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -89,7 +89,7 @@ func (s *SessionService) Delete(token string) error {
 
 // DeleteExpired removes all sessions past their expiration time.
 func (s *SessionService) DeleteExpired() error {
-	if _, err := s.db.Exec("DELETE FROM auth_session WHERE expires_at <= $1", time.Now()); err != nil {
+	if _, err := s.db.Exec("DELETE FROM auth_session WHERE expires_at <= $1", time.Now().UTC()); err != nil {
 		return fmt.Errorf("delete expired sessions: %w", err)
 	}
 	return nil
