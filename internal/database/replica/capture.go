@@ -5,13 +5,14 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 )
 
 func quote(name string) string    { return `"` + strings.ReplaceAll(name, `"`, `""`) + `"` }
 func literal(value string) string { return `'` + strings.ReplaceAll(value, `'`, `''`) + `'` }
 
-func describe(ctx context.Context, db *sql.DB) ([]table, error) {
+func describe(ctx context.Context, db *sql.DB, selected map[string][]string) ([]table, error) {
 	rows, err := db.QueryContext(ctx, `SELECT c.relname,a.attname,pg_catalog.format_type(a.atttypid,a.atttypmod),
  COALESCE(array_position(i.indkey::smallint[],a.attnum),-1)+1,
  pg_get_serial_sequence(quote_ident(n.nspname)||'.'||quote_ident(c.relname),a.attname) IS NOT NULL
@@ -32,6 +33,18 @@ func describe(ctx context.Context, db *sql.DB) ([]table, error) {
 		if err := rows.Scan(&name, &col.Name, &col.Type, &col.Key, &col.Sequence); err != nil {
 			return nil, err
 		}
+		if selected != nil {
+			columns, ok := selected[name]
+			if !ok {
+				continue
+			}
+			if !slices.Contains(columns, col.Name) {
+				if col.Key > 0 {
+					return nil, fmt.Errorf("replicated table %s has unmanaged primary key column %s", name, col.Name)
+				}
+				continue
+			}
+		}
 		if len(tables) == 0 || tables[len(tables)-1].Name != name {
 			tables = append(tables, table{Name: name})
 		}
@@ -42,6 +55,17 @@ func describe(ctx context.Context, db *sql.DB) ([]table, error) {
 	}
 	if len(tables) == 0 {
 		return nil, fmt.Errorf("no application tables found")
+	}
+	for name, columns := range selected {
+		index := slices.IndexFunc(tables, func(t table) bool { return t.Name == name })
+		if index < 0 {
+			return nil, fmt.Errorf("migrated table %s missing from PostgreSQL", name)
+		}
+		for _, name := range columns {
+			if !slices.ContainsFunc(tables[index].Columns, func(c column) bool { return c.Name == name }) {
+				return nil, fmt.Errorf("migrated column %s.%s missing from PostgreSQL", tables[index].Name, name)
+			}
+		}
 	}
 	for _, t := range tables {
 		keys := 0
@@ -97,6 +121,37 @@ func (m *Manager) installPostgresCapture(ctx context.Context) error {
 		return err
 	}
 	defer rollback(tx)
+	// A previous binary or a failed first snapshot may have installed capture
+	// on obsolete tables. Remove only triggers owned by our capture function.
+	rows, err := tx.QueryContext(ctx, `SELECT c.relname FROM pg_trigger t
+ JOIN pg_class c ON c.oid=t.tgrelid JOIN pg_namespace n ON n.oid=c.relnamespace
+ WHERE n.nspname=current_schema() AND t.tgname='_clinic_capture_row'
+ AND t.tgfoid='_clinic_capture_row()'::regprocedure AND NOT t.tgisinternal`)
+	if err != nil {
+		return err
+	}
+	var previous []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			rows.Close()
+			return err
+		}
+		previous = append(previous, name)
+	}
+	err = rows.Err()
+	closeErr := rows.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	for _, name := range previous {
+		if _, err := tx.ExecContext(ctx, "DROP TRIGGER _clinic_capture_row ON "+quote(name)); err != nil {
+			return err
+		}
+	}
 	for _, t := range m.tables {
 		if _, err := tx.ExecContext(ctx, "DROP TRIGGER IF EXISTS _clinic_capture_row ON "+quote(t.Name)); err != nil {
 			return err

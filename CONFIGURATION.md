@@ -148,6 +148,16 @@ uses the last completed snapshot plus all pending batches; an incompatible
 application schema or corrupt/uninitialized backup stops startup. Do not deploy
 a schema-changing binary during a PostgreSQL outage.
 
+Replication uses the tables and columns in the same model registry as startup
+migrations. PostgreSQL may retain obsolete tables or columns from older releases;
+these are preserved on PostgreSQL and excluded from replication. A missing
+current-model table/column or an unmanaged primary-key column is an error,
+rather than being silently skipped. The model-based replication schema has its
+own signature version: upgrading from the earlier catalog-wide implementation
+requires one startup with PostgreSQL available to refresh the backup. An
+incomplete backup from a failed initial snapshot can be reused; do not delete it
+to work around a schema error.
+
 On a connection failure, the backend finishes/aborts the current transaction,
 catches SQLite up, and admits subsequent operations there. In-flight operations
 can return an error. When PostgreSQL returns, background replay catches it up,

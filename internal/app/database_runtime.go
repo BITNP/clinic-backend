@@ -181,7 +181,11 @@ func openConfiguredDatabase(ctx context.Context, getenv func(string) string) (_ 
 	if err != nil {
 		return nil, err
 	}
-	manager, err := replica.New(startupCtx, replica.Config{Primary: resource.primary, Backup: resource.backup, Timeout: timeout, Interval: interval, Signature: signature})
+	tables, err := databaseReplicationTables()
+	if err != nil {
+		return nil, err
+	}
+	manager, err := replica.New(startupCtx, replica.Config{Primary: resource.primary, Backup: resource.backup, Timeout: timeout, Interval: interval, Signature: signature, Tables: tables})
 	if err != nil {
 		return nil, err
 	}
@@ -225,7 +229,7 @@ func sqliteFileDSN(path, options string) string {
 // databaseSignature detects incompatible binaries during offline startup. Bump
 // the migration version when changing migrations without changing model tags.
 func databaseSignature() (string, error) {
-	descriptors := []string{"migration-version:1"}
+	descriptors := []string{"migration-version:1", "replication-schema:models-v1"}
 	for _, model := range databaseModels() {
 		parsed, err := schema.Parse(model, &sync.Map{}, schema.NamingStrategy{})
 		if err != nil {
@@ -242,6 +246,20 @@ func databaseSignature() (string, error) {
 	}
 	digest := sha256.Sum256(data)
 	return hex.EncodeToString(digest[:]), nil
+}
+
+// databaseReplicationTables uses exactly the model registry that AutoMigrate
+// uses. PostgreSQL may retain obsolete tables and columns from older binaries.
+func databaseReplicationTables() (map[string][]string, error) {
+	tables := make(map[string][]string)
+	for _, model := range databaseModels() {
+		parsed, err := schema.Parse(model, &sync.Map{}, schema.NamingStrategy{})
+		if err != nil {
+			return nil, err
+		}
+		tables[parsed.Table] = append([]string(nil), parsed.DBNames...)
+	}
+	return tables, nil
 }
 
 func (d *applicationDatabase) Close() {

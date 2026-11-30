@@ -26,6 +26,9 @@ type Config struct {
 	Interval time.Duration
 	// Signature identifies the application schema supported by this binary.
 	Signature string
+	// Tables selects migrated tables and columns. Nil discovers all application
+	// tables; callers with a model registry should supply that registry instead.
+	Tables map[string][]string
 }
 
 type column struct {
@@ -188,7 +191,7 @@ func (m *Manager) Ready(ctx context.Context) error {
 	if err := m.checkOrigin(ctx); err != nil {
 		return err
 	}
-	tables, err := describe(ctx, m.cfg.Primary)
+	tables, err := describe(ctx, m.cfg.Primary, m.cfg.Tables)
 	if err != nil {
 		return err
 	}

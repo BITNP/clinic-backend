@@ -122,3 +122,35 @@ make it invalid when that character is already `0`. The rerun passed; that test
 was left outside this fix. A separate self-review checked configuration loading,
 startup diagnostics, container isolation/cleanup, and live recovery assertions.
 No existing development or production service was stopped by these checks.
+
+## Legacy-schema startup fix (2026-11-30)
+
+The first initialization on an upgraded database failed while clearing
+`clinic_record_tag_prompt`: catalog-wide discovery included that obsolete
+PostgreSQL table, but current-model SQLite migrations did not create it. A
+regression test reproduced the exact reported error before the fix.
+
+The app now derives replication table/column selection from `databaseModels`,
+the same registry used by AutoMigrate. Discovery retains PostgreSQL type, key,
+and sequence metadata for selected columns and validates that every expected
+table/column exists. It rejects excluded primary-key columns. Obsolete tables
+and columns are preserved on PostgreSQL, with no destructive migration. Startup
+removes only capture triggers belonging to the replication function before
+installing triggers on the current table set, including obsolete triggers left
+by a failed snapshot. The schema signature includes the selection policy, so an
+older completed backup must be refreshed with PostgreSQL available once.
+
+Regression coverage initializes against an obsolete prompt table and a leftover
+column, verifies stale trigger cleanup, writes offline, recovers, and checks
+legacy PostgreSQL data remains intact. Discovery tests cover table/column
+selection, an unrelated table without a primary key, missing expected schema,
+and an excluded primary-key column. The Sonic warning and dependencies are
+unchanged as requested.
+
+Verification: `go test ./...`, `go test -race ./internal/app
+./internal/database/replica`, and `go vet ./...` passed with a disposable
+PostgreSQL 18 database. The opt-in live container outage test also passed under
+`-race` after the selection change. Separate self-review checked model/column
+selection, primary-key safety, pending-journal ordering, trigger ownership,
+signature compatibility, and preservation of legacy source data. The existing
+local backup and development PostgreSQL container were not modified by tests.

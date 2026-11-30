@@ -114,6 +114,37 @@ func syncOK(t *testing.T, m *Manager) {
 		t.Fatal(err)
 	}
 }
+
+func TestDescribeSelectedSchema(t *testing.T) {
+	m, _, _, _ := fixture(t)
+	if _, err := m.cfg.Primary.Exec("CREATE TABLE clinic_retired_cache(value TEXT)"); err != nil {
+		t.Fatal(err)
+	}
+	tables, err := describe(context.Background(), m.cfg.Primary, map[string][]string{
+		"clinic_parent": {"id", "name"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tables) != 1 || tables[0].Name != "clinic_parent" || len(tables[0].Columns) != 2 {
+		t.Fatalf("selected schema: %+v", tables)
+	}
+	for _, tc := range []struct {
+		name     string
+		selected map[string][]string
+		want     string
+	}{
+		{"missing table", map[string][]string{"clinic_parent": {"id"}, "clinic_missing": {"id"}}, "migrated table clinic_missing missing"},
+		{"missing column", map[string][]string{"clinic_parent": {"id", "missing"}}, "migrated column clinic_parent.missing missing"},
+		{"excluded key", map[string][]string{"clinic_parent": {"name"}}, "unmanaged primary key column id"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := describe(context.Background(), m.cfg.Primary, tc.selected); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("describe: %v; want %s", err, tc.want)
+			}
+		})
+	}
+}
 func primaryDown(t *testing.T, m *Manager) func() {
 	t.Helper()
 	original := m.cfg.Primary
