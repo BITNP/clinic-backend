@@ -71,15 +71,81 @@ func (c *connection) operation(ctx context.Context) (*transaction, bool, error) 
 }
 
 func backupSQL(q string) string {
-	// Application SQL uses PostgreSQL placeholders, which SQLite also accepts.
-	// Serialized SQLite transactions replace PostgreSQL's row locking clauses.
-	q = strings.ReplaceAll(q, " FOR UPDATE SKIP LOCKED", "")
-	q = strings.ReplaceAll(q, " FOR UPDATE", "")
-	// Use calendar-day comparison for the two existing driver-specific queries.
-	q = strings.ReplaceAll(q, "d.date = r.appointment_time", "date(d.date) = date(r.appointment_time)")
-	q = strings.ReplaceAll(q, "d.date = $2", "date(d.date) = date($2)")
-	return q
+	// SQLite's $n tokens are named parameters bound by occurrence, whereas
+	// PostgreSQL numbers refer to argument positions. ?n preserves those
+	// positions even when $2 appears before $1. Leave literals/comments intact.
+	var out strings.Builder
+	for i := 0; i < len(q); {
+		if q[i] == '\'' || q[i] == '"' {
+			delimiter := q[i]
+			out.WriteByte(q[i])
+			i++
+			for i < len(q) {
+				c := q[i]
+				out.WriteByte(c)
+				i++
+				if c == delimiter {
+					if i < len(q) && q[i] == delimiter {
+						out.WriteByte(q[i])
+						i++
+						continue
+					}
+					break
+				}
+			}
+			continue
+		}
+		if strings.HasPrefix(q[i:], "--") {
+			end := strings.IndexByte(q[i:], '\n')
+			if end < 0 {
+				out.WriteString(q[i:])
+				break
+			}
+			out.WriteString(q[i : i+end+1])
+			i += end + 1
+			continue
+		}
+		if strings.HasPrefix(q[i:], "/*") {
+			end := strings.Index(q[i+2:], "*/")
+			if end < 0 {
+				out.WriteString(q[i:])
+				break
+			}
+			end += 4
+			out.WriteString(q[i : i+end])
+			i += end
+			continue
+		}
+		if q[i] == '$' && i+1 < len(q) && q[i+1] >= '0' && q[i+1] <= '9' {
+			out.WriteByte('?')
+			i++
+			for i < len(q) && q[i] >= '0' && q[i] <= '9' {
+				out.WriteByte(q[i])
+				i++
+			}
+			continue
+		}
+		matched := false
+		for _, replacement := range []struct{ from, to string }{
+			{" FOR UPDATE SKIP LOCKED", ""}, {" FOR UPDATE", ""},
+			{"d.date = r.appointment_time", "date(d.date) = date(r.appointment_time)"},
+			{"d.date = $2", "date(d.date) = date(?2)"},
+		} {
+			if strings.HasPrefix(q[i:], replacement.from) {
+				out.WriteString(replacement.to)
+				i += len(replacement.from)
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			out.WriteByte(q[i])
+			i++
+		}
+	}
+	return out.String()
 }
+
 func (c *connection) ExecContext(ctx context.Context, q string, values []driver.NamedValue) (driver.Result, error) {
 	t, implicit, err := c.operation(ctx)
 	if err != nil {

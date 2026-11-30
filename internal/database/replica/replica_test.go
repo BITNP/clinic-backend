@@ -596,3 +596,20 @@ func TestProcessCrashAfterDurablePrepare(t *testing.T) {
 	requireCount(t, reopened, "SELECT COUNT(*) FROM clinic_parent WHERE name='process crash'", 1)
 	requireCount(t, reopened, "SELECT COUNT(*) FROM _clinic_journal", 0)
 }
+
+func TestFallbackPlaceholderPositionsAndQuotedSQL(t *testing.T) {
+	m, db, _, _ := fixture(t)
+	restore := primaryDown(t, m)
+	defer restore()
+	var second, first int
+	var literal string
+	if err := db.QueryRow("SELECT $2,$1,'$1 FOR UPDATE'", 11, 22).Scan(&second, &first, &literal); err != nil {
+		t.Fatal(err)
+	}
+	if second != 22 || first != 11 || literal != "$1 FOR UPDATE" {
+		t.Fatal(second, first, literal)
+	}
+	if got := backupSQL("SELECT $2, $1 -- $3 FOR UPDATE\n/* $4 FOR UPDATE */"); got != "SELECT ?2, ?1 -- $3 FOR UPDATE\n/* $4 FOR UPDATE */" {
+		t.Fatal(got)
+	}
+}
