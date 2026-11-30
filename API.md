@@ -111,7 +111,7 @@ Chinese, e.g. `该日期诊所停止营业`). Request-body binding failures use
 | `409 Conflict` | Uniqueness/in-use conflict, second enabled schedule, duplicate TOS, revert unavailable/expired/superseded |
 | `500 Internal Server Error` | Unexpected server or database error |
 | `502 Bad Gateway` | CAS ticket validation could not reach the CAS server |
-| `503 Service Unavailable` | CAS is not configured, or `GET /healthz` cannot reach Redis |
+| `503 Service Unavailable` | CAS is not configured, or `GET /healthz` cannot reach Redis or the active replicated database |
 
 ## Conventions
 
@@ -144,9 +144,13 @@ Chinese, e.g. `该日期诊所停止营业`). Request-body binding failures use
 
 ### `GET /healthz`
 
-**Description:** Liveness/readiness check. Public. Pings Redis on every call
-and returns `503` when Redis is unreachable. The response does not expose
-individual dependency status.
+**Description:** Liveness/readiness check. Public. Pings Redis on every call.
+When PostgreSQL/SQLite replication is enabled, also checks the managed database
+and reports replication status. SQLite fallback is available (`200`) after
+journal catchup. Returns `503` if Redis or the active database is unavailable,
+or database operations are blocked pending recovery. The total check deadline
+is two seconds. A large failover catchup can time out and temporarily return
+`503`; the background worker continues recovery.
 
 **Request:** No body, no parameters.
 
@@ -154,20 +158,33 @@ individual dependency status.
 
 | Field | Type | Description |
 | --- | --- | --- |
-| `status` | string | Always `ok` when Redis is reachable. |
+| `status` | string | `ok` when dependencies are available. |
+| `database` | object | Present only when database replication is enabled and Redis is reachable. |
+| `database.active` | string | `postgres` or `sqlite`. |
+| `database.pending` | integer | Last observed number of transaction batches awaiting retirement after both databases acknowledge them. |
+| `database.error` | string | Optional generic availability/synchronization error; never contains SQL or row data. |
+
+With replication disabled:
 
 ```json
 { "status": "ok" }
 ```
 
-**Response `503 Service Unavailable`**
+During available SQLite fallback:
+
+```json
+{ "status": "ok", "database": { "active": "sqlite", "pending": 3, "error": "database synchronization unavailable" } }
+```
+
+**Error responses:** `503 Service Unavailable` when a dependency is unavailable.
 
 | Field | Type | Description |
 | --- | --- | --- |
-| `status` | string | Always `unavailable` when Redis is unreachable. |
+| `status` | string | `unavailable`. |
+| `database` | object | Same fields as above; included when the database check failed after Redis succeeded. Omitted on Redis failure. |
 
 ```json
-{ "status": "unavailable" }
+{ "status": "unavailable", "database": { "active": "sqlite", "pending": 3, "error": "active database unavailable" } }
 ```
 
 **curl**

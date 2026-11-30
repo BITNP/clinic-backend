@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"time"
 
+	"clinic-backend/internal/database/replica"
+
 	"github.com/gin-gonic/gin"
 	"github.com/redis/go-redis/v9"
 )
@@ -40,14 +42,26 @@ type redisPinger interface {
 	Ping(context.Context) *redis.StatusCmd
 }
 
-// redisHealthHandler reports whether Redis is reachable. It is registered on
-// /healthz so the connection is exercised after startup as well.
-func redisHealthHandler(client redisPinger) gin.HandlerFunc {
+// DatabaseHealthCheck returns database readiness and replication status without
+// exposing journal contents. A nil callback preserves the legacy health format.
+type DatabaseHealthCheck func(context.Context) (replica.Status, error)
+
+// redisHealthHandler checks Redis and, when enabled, the managed database.
+func redisHealthHandler(client redisPinger, databaseChecks ...DatabaseHealthCheck) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		ctx, cancel := context.WithTimeout(c.Request.Context(), 2*time.Second)
 		defer cancel()
 		if err := client.Ping(ctx).Err(); err != nil {
 			c.JSON(http.StatusServiceUnavailable, gin.H{"status": "unavailable"})
+			return
+		}
+		if len(databaseChecks) > 0 && databaseChecks[0] != nil {
+			status, err := databaseChecks[0](ctx)
+			if err != nil {
+				c.JSON(http.StatusServiceUnavailable, gin.H{"status": "unavailable", "database": status})
+				return
+			}
+			c.JSON(http.StatusOK, gin.H{"status": "ok", "database": status})
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{"status": "ok"})

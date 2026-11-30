@@ -44,6 +44,7 @@ type RouterConfig struct {
 	ClientAuth     gin.HandlerFunc
 	SyncSvc        *changes.SyncService
 	RedisClient    *redis.Client
+	DatabaseHealth DatabaseHealthCheck
 }
 
 // NewRouter builds the backend HTTP route tree from cfg.
@@ -72,6 +73,7 @@ func NewRouter(cfg RouterConfig) *gin.Engine {
 		clientAuth:     cfg.ClientAuth,
 		syncSvc:        cfg.SyncSvc,
 		redisClient:    cfg.RedisClient,
+		databaseHealth: cfg.DatabaseHealth,
 	}.router()
 }
 
@@ -99,6 +101,7 @@ type routeHandlers struct {
 	clientAuth     gin.HandlerFunc
 	syncSvc        *changes.SyncService
 	redisClient    *redis.Client
+	databaseHealth DatabaseHealthCheck
 }
 
 func (h routeHandlers) router() *gin.Engine {
@@ -106,7 +109,7 @@ func (h routeHandlers) router() *gin.Engine {
 	r.RedirectTrailingSlash = false
 
 	// ── Health ────────────────────────────────────────────────────────────
-	r.GET("/healthz", redisHealthHandler(h.redisClient))
+	r.GET("/healthz", redisHealthHandler(h.redisClient, h.databaseHealth))
 
 	// ── Multimeter downloads ──────────────────────────────────────────────
 	r.GET("/api/downloads/stress-test-helper/download", h.multimeterH.Download)

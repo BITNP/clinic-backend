@@ -1,6 +1,7 @@
 package app
 
 import (
+	"clinic-backend/internal/database/replica"
 	"context"
 	"encoding/json"
 	"errors"
@@ -67,6 +68,43 @@ func TestRedisHealthHandlerResponse(t *testing.T) {
 			}
 			if len(body) != 1 {
 				t.Errorf("response fields = %v, want only status", body)
+			}
+		})
+	}
+}
+
+func TestReplicationHealthResponse(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, test := range []struct {
+		name   string
+		active string
+		err    error
+		code   int
+	}{
+		{"primary", "postgres", nil, 200},
+		{"fallback", "sqlite", nil, 200},
+		{"unavailable", "sqlite", errors.New("disk unavailable"), 503},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			router := gin.New()
+			check := DatabaseHealthCheck(func(context.Context) (replica.Status, error) {
+				return replica.Status{Active: test.active, Pending: 3}, test.err
+			})
+			router.GET("/healthz", redisHealthHandler(fakeRedisPinger{}, check))
+			response := httptest.NewRecorder()
+			router.ServeHTTP(response, httptest.NewRequest("GET", "/healthz", nil))
+			if response.Code != test.code {
+				t.Fatal(response.Code, response.Body.String())
+			}
+			var body struct {
+				Status   string         `json:"status"`
+				Database replica.Status `json:"database"`
+			}
+			if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+				t.Fatal(err)
+			}
+			if body.Database.Active != test.active || body.Database.Pending != 3 {
+				t.Fatal(body)
 			}
 		})
 	}
