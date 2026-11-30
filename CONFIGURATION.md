@@ -99,6 +99,7 @@ remaining reserved settings are accessible to `admin`. They are seeded into the
 | Variable | Default | Description |
 | --- | --- | --- |
 | `CLINIC_API_KEY` | — (required) | Shared secret for API-key client signatures. The backend refuses to start without it. |
+| `CLINIC_MONITOR_TOKEN` | empty (disabled) | Dedicated startup-only bearer token for `GET /internal/infrastructure`. Independent of staff auth and dependencies. Use a random ASCII token without whitespace; match the health monitor's token. |
 | `CLINIC_DB_DRIVER` | `sqlite` | `sqlite` or `postgres`. Any other value stops startup. |
 | `CLINIC_DB_DSN` | `clinic.db` | Database connection string. The dev compose default is `postgres://clinic:clinic@db:5432/clinic?sslmode=disable`; the prod default points at `host.containers.internal:5432`. |
 | `DB_SLOW_QUERY` | `500ms` | Slow-query log threshold. |
@@ -425,6 +426,7 @@ port.
 | `MESSAGE_GATEWAY_ACCOUNT_TOKEN` | — (required) | That account's `client_token` from `message-gateway/accounts.json`. |
 | `MONITOR_TARGET_URL` | `http://backend:8080/healthz` | Backend health endpoint polled by the monitor. |
 | `MONITOR_TARGET_NAME` | `clinic-backend` | Backend target name used in alert text. |
+| `MONITOR_INFRASTRUCTURE_URL` | empty (disabled) | Extra infrastructure target. In Compose use `http://backend:8080/internal/infrastructure`; configure together with `CLINIC_MONITOR_TOKEN`. |
 | `MONITOR_FRONTEND_URL` | `http://admin-frontend:80/` in Compose | Optional admin frontend endpoint. Empty disables frontend monitoring. |
 | `MONITOR_FRONTEND_NAME` | `clinic-admin-frontend` | Frontend target name used in alert text. |
 | `MONITOR_INSTANCE_NAME` | `clinic-prod` | Instance name used in alert text. |
@@ -440,10 +442,35 @@ Inside Compose, `MONITOR_MESSAGE_GATEWAY_URL` sets the monitor's
 `MESSAGE_GATEWAY_TIMEOUT`. `MAINTAINER_QQ_IDS` and a non-empty
 `MESSAGE_GATEWAY_ACCOUNT_TOKEN` are required for the production stack to start.
 
-`/healthz` currently pings Redis only; it does not check Postgres or S3. The
+`/healthz` checks Redis and, when replication is enabled, managed database
+readiness. The optional infrastructure target separately checks PostgreSQL,
+SQLite, Redis, and authenticated RustFS photo-bucket access. It reports fallback
+or loss of database redundancy as degraded, and unusable active database,
+Redis, or RustFS as unavailable, with thresholded alerts and recovery messages.
+It does not replace the existing backend/frontend probes. The
 frontend `/` probe verifies Caddy serves `index.html`; it does not execute
 JavaScript or check the public ingress path. See
 `clinic-health-monitor/README.md` for the alert state machine and limitations.
+
+The admin view is `GET /api/admin/infrastructure` (admin/superadmin login).
+The machine view is `GET /internal/infrastructure`, authenticated only by
+`Authorization: Bearer <CLINIC_MONITOR_TOKEN>`. Both return `status` and `in_use`
+for each dependency and `database_ready`. Checks run concurrently with a shared
+two-second deadline and do not trigger failover or synchronization. Reports are
+best-effort snapshots; selection can change concurrently. No secrets or raw
+connection errors are returned. Bucket access does not test object writes or
+other buckets. See `API.md` for the full contract.
+
+For native development set `CLINIC_MONITOR_TOKEN` in both services' environments
+and `MONITOR_INFRASTRUCTURE_URL=http://127.0.0.1:8080/internal/infrastructure`
+in the monitor. Existing `.env` files are not automatically updated from the
+examples; restart both services after configuration. In production Podman
+quadlets use `http://systemd-clinic30:8080/internal/infrastructure` from the
+monitor's network. The backend token goes in `~/clinic30/.env`, and the same
+token plus the URL in `~/clinic30/.env.health-monitor`. These documentation and
+Compose changes do not modify quadlets or deploy either service. Keep the URL
+on a trusted network or use HTTPS; the `/internal` path itself does not restrict
+ingress. A token without an infrastructure URL is rejected by monitor startup.
 
 ### Object storage (S3)
 

@@ -33,3 +33,11 @@ the S3 SDK are exercised against an authenticated HeadBucket test server;
 forbidden storage access and Redis errors are reported without raw details.
 No external messages were sent by tests. Separate self-review covers readiness
 locking, context handling, token isolation, and response confidentiality.
+
+The backend Compose examples pass CLINIC_MONITOR_TOKEN to the backend and, in
+the production example, the monitor. MONITOR_INFRASTRUCTURE_URL is an optional
+extra target, never a replacement for the existing backend/frontend targets.
+Both settings are documented in each service's environment example. Existing
+private environments are not automatically changed; production quadlets require
+their own environment updates and restarts. Both backend Compose configurations
+validate with synthetic credentials and the infrastructure settings enabled.
