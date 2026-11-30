@@ -1,6 +1,7 @@
 package service
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	authmodel "clinic-backend/internal/auth/model"
+	"clinic-backend/internal/database"
 )
 
 // ErrSessionNotFound is returned when a session token does not exist or has expired.
@@ -55,13 +57,19 @@ func (s *SessionService) Get(token string) (authmodel.AuthSession, error) {
 	var casTicket sql.NullString
 	var createdAt sql.NullTime
 	err := s.db.QueryRow(`SELECT id, token_hash, staff_id, role, csrf_token_hash, cas_ticket, expires_at, created_at
-		FROM auth_session WHERE token_hash = $1 AND expires_at > $2`, hashToken(token), time.Now().UTC()).
+		FROM auth_session WHERE token_hash = $1`, hashToken(token)).
 		Scan(&sess.ID, &sess.TokenHash, &sess.StaffID, &sess.Role, &sess.CSRFTokenHash, &casTicket, &sess.ExpiresAt, &createdAt)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return authmodel.AuthSession{}, ErrSessionNotFound
 		}
 		return authmodel.AuthSession{}, fmt.Errorf("lookup session: %w", err)
+	}
+	// Compare instants in Go: SQLite can contain both historical local-offset
+	// timestamps and UTC timestamps copied from PostgreSQL. Text ordering does
+	// not preserve chronological ordering across those representations.
+	if !sess.ExpiresAt.After(time.Now()) {
+		return authmodel.AuthSession{}, ErrSessionNotFound
 	}
 	sess.CASTicket = casTicket.String
 	if createdAt.Valid {
@@ -89,10 +97,39 @@ func (s *SessionService) Delete(token string) error {
 
 // DeleteExpired removes all sessions past their expiration time.
 func (s *SessionService) DeleteExpired() error {
-	if _, err := s.db.Exec("DELETE FROM auth_session WHERE expires_at <= $1", time.Now().UTC()); err != nil {
-		return fmt.Errorf("delete expired sessions: %w", err)
-	}
-	return nil
+	now := time.Now().UTC()
+	return database.WithTx(context.Background(), s.db, func(tx *sql.Tx) error {
+		rows, err := tx.Query("SELECT id, expires_at FROM auth_session")
+		if err != nil {
+			return fmt.Errorf("list session expiration: %w", err)
+		}
+		var expired []int
+		for rows.Next() {
+			var id int
+			var at time.Time
+			if err := rows.Scan(&id, &at); err != nil {
+				rows.Close()
+				return err
+			}
+			if !at.After(now) {
+				expired = append(expired, id)
+			}
+		}
+		err = rows.Err()
+		closeErr := rows.Close()
+		if err != nil {
+			return err
+		}
+		if closeErr != nil {
+			return closeErr
+		}
+		for _, id := range expired {
+			if _, err := tx.Exec("DELETE FROM auth_session WHERE id=$1", id); err != nil {
+				return fmt.Errorf("delete expired session: %w", err)
+			}
+		}
+		return nil
+	})
 }
 
 func generateToken() (string, error) {

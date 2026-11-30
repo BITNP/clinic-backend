@@ -220,3 +220,50 @@ func TestSessionService_LegacyNullFieldsAndDatabaseFailure(t *testing.T) {
 		t.Fatal("CSRF validation must fail on database error")
 	}
 }
+
+func TestSessionServiceMixedTimestampOffsets(t *testing.T) {
+	svc, db := setupSessionTestDB(t)
+	zones := []*time.Location{time.UTC, time.FixedZone("plus8", 8*3600), time.FixedZone("minus8", -8*3600)}
+	for _, zone := range zones {
+		for _, expired := range []bool{false, true} {
+			token, _, err := svc.Create(42, "staff", zone.String())
+			if err != nil {
+				t.Fatal(err)
+			}
+			var row authmodel.AuthSession
+			if err := db.Where("cas_ticket = ?", zone.String()).Order("id DESC").First(&row).Error; err != nil {
+				t.Fatal(err)
+			}
+			offset := time.Hour
+			if expired {
+				offset = -time.Hour
+			}
+			expiration := time.Now().Add(offset).In(zone)
+			if err := db.Model(&authmodel.AuthSession{}).Where("id = ?", row.ID).Update("expires_at", expiration).Error; err != nil {
+				t.Fatal(err)
+			}
+			_, err = svc.Get(token)
+			if expired && !errors.Is(err, authservice.ErrSessionNotFound) {
+				t.Fatalf("expired %s session accepted: %v", zone, err)
+			}
+			if !expired && err != nil {
+				t.Fatalf("active %s session rejected: %v", zone, err)
+			}
+		}
+	}
+	if err := svc.DeleteExpired(); err != nil {
+		t.Fatal(err)
+	}
+	var remaining []authmodel.AuthSession
+	if err := db.Find(&remaining).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(remaining) != len(zones) {
+		t.Fatalf("remaining sessions: %d", len(remaining))
+	}
+	for _, row := range remaining {
+		if !row.ExpiresAt.After(time.Now()) {
+			t.Fatal("expired session retained")
+		}
+	}
+}
