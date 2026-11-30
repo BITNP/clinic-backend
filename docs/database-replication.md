@@ -83,3 +83,42 @@ limitations remain as documented in CONFIGURATION.md.
 For future integration runs, set `CLINIC_REPLICA_TEST_DSN` to a disposable
 PostgreSQL database and run `go test -race ./internal/database/replica ./internal/app`.
 Without that variable, PostgreSQL integration tests skip; the remaining tests run.
+
+## Live outage follow-up (2026-11-30)
+
+The existing local `.env` did not contain `CLINIC_DB_BACKUP_PATH`, so the dev
+launcher selected the original PostgreSQL-only connection. Updating the example
+environment had not enabled replication for this checkout. Added the backup path
+to the ignored local environment without changing its other settings. Startup
+now explicitly logs PostgreSQL-only, SQLite-only, or enabled failover mode; the
+enabled message includes the active database and resolved backup path.
+
+`TestDatabaseRuntimeLiveContainerOutage` keeps the runtime, worker, SQL handle,
+and PostgreSQL pool alive while forcibly stopping its own disposable PostgreSQL
+container. It exercises announcement HTTP handlers, health reporting, reminder
+discovery/claim/tracking, DingTalk reminder discovery/claim, and LLM model queries
+during fallback. It then starts PostgreSQL, waits for background recovery, and
+verifies the offline write exists in PostgreSQL. Redis is stubbed for this
+database-focused test; no external messages are sent.
+
+Run the outage test explicitly with Docker available and the host-compatible
+`postgres:18-trixie` image cached locally:
+
+```bash
+CLINIC_REPLICA_CONTAINER_TEST=1 go test -race ./internal/app \
+  -run '^TestDatabaseRuntimeLiveContainerOutage$' -count=1 -v
+```
+
+The test creates and removes its own container and never stops the database
+configured by `CLINIC_REPLICA_TEST_DSN`. It uses a fixed host port across restart
+because Docker can reassign an automatically published port after a stop/start.
+
+Follow-up verification: the live container outage test passed under `-race`,
+including the reminder and model-list paths from the reported errors. Full
+`go test ./...` passed with a separate disposable PostgreSQL database, and
+`go vet ./...` passed. An earlier full-suite run exposed an unrelated existing
+flaky auth fixture: replacing a signature's first character with `0` does not
+make it invalid when that character is already `0`. The rerun passed; that test
+was left outside this fix. A separate self-review checked configuration loading,
+startup diagnostics, container isolation/cleanup, and live recovery assertions.
+No existing development or production service was stopped by these checks.

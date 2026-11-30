@@ -123,6 +123,16 @@ sensitive data as PostgreSQL. Do not copy or delete these files while running.
 The backend creates the directory/files with private permissions and rejects a
 second local process using the same backup path.
 
+Existing `.env` files are not updated from `.env.example`. Add the backup path
+to your existing environment and restart the backend while PostgreSQL is up to
+create its first snapshot. `scripts/dev.sh` loads and exports `.env`; the Go
+binary itself does not load it. Startup logs say `SQLite failover enabled` with
+the active database and resolved backup path, or `PostgreSQL only; SQLite
+failover disabled` when the path is empty. With failover enabled, `/healthz`
+includes `database.active`; a successful response containing only `status`
+indicates that database failover monitoring is not enabled. Stopping PostgreSQL in that mode
+will cause database operations to fail rather than switch to SQLite.
+
 PostgreSQL remains preferred. Every successful application mutation is captured
 as concrete row changes with explicit IDs. Before PostgreSQL commits, the
 transaction batch is flushed into SQLite with `synchronous=FULL`. Background

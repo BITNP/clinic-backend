@@ -129,6 +129,11 @@ func openConfiguredDatabase(ctx context.Context, getenv func(string) string) (_ 
 			return nil, err
 		}
 		resource.raw = database.Wrap(resource.primary, database.Driver(driver))
+		if driver == "postgres" {
+			log.Print("database: PostgreSQL only; SQLite failover disabled because CLINIC_DB_BACKUP_PATH is empty")
+		} else {
+			log.Print("database: SQLite only")
+		}
 		return resource, nil
 	}
 	path, err = filepath.Abs(path)
@@ -203,6 +208,7 @@ func openConfiguredDatabase(ctx context.Context, getenv func(string) string) (_ 
 		return nil, fmt.Errorf("initialize database replication: %w", err)
 	}
 	resource.raw = database.Wrap(manager.Open(), database.DriverPostgres)
+	log.Printf("database: SQLite failover enabled; active=%s backup=%s sync_interval=%s", manager.Status().Active, path, interval)
 	workerCtx, cancel := context.WithCancel(ctx)
 	resource.cancel = cancel
 	resource.recoveryCtx = workerCtx

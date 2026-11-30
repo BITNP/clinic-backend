@@ -255,6 +255,11 @@ Set `CLINIC_DB_BACKUP_PATH=data/clinic-backup.db` with the PostgreSQL driver to
 enable a durable local journal and SQLite fallback. The example environment file
 enables it; existing environments without this variable keep their current
 single-database behavior. Both compose files persist `/app/data` in `backenddata`.
+If you already have a local `.env`, add the backup-path setting there; updating
+`.env.example` does not update an existing `.env`. Restart the backend while
+PostgreSQL is available to initialize the backup. `scripts/dev.sh` exports `.env`;
+when running `go run .` directly, export the setting in your shell yourself.
+Startup logs explicitly report whether SQLite failover is enabled or disabled.
 PostgreSQL must be reachable for the first initialization. Later startups recover
 pending journal entries before serving requests, including startup during an
 outage with an initialized backup.
