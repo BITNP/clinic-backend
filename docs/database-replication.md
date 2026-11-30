@@ -52,3 +52,34 @@ reconciled before retry, as described in API.md. Some external side effects
 normally performed after a successful request (such as immediate notifications)
 are not reconstructed by database replay. Retained objects from an uncertain
 photo replacement may require later orphan cleanup.
+
+## Final verification (2026-11-30)
+
+- `go test ./...`, `go test -race ./...`, and `go vet ./...`: passed with
+  `CLINIC_REPLICA_TEST_DSN` pointing to an isolated PostgreSQL 18 container.
+  Integration tests create/remove their own schemas and use synthetic data.
+- Full clinic-schema integration covers startup, PostgreSQL-unavailable startup,
+  offline ticket creation/approval, sessions, announcements, JSON business
+  history, recovery, ownership locking, recovered settings, and retained photo
+  objects. Mixed UTC/UTC+8/UTC-8 session expiration is covered separately.
+- Final source built with CGO using Go 1.26.8 on Alpine. The Dockerfile image
+  build also succeeded; no image was pushed or deployed.
+- Both compose files pass `docker compose config --quiet` with the example
+  environment and synthetic placeholder credentials. PostgreSQL readiness no
+  longer blocks an initialized dev backend from starting in SQLite mode.
+- A separate self-review examined commit ambiguity, source/backup ordering,
+  marker retirement, restart/snapshot atomicity, SQL placeholder semantics,
+  external-object compensation, runtime cache refresh, and timestamp offsets.
+  Findings were fixed and affected checks rerun. This is self-review, not human
+  approval to deploy.
+
+Existing deployment environments remain unchanged until the backup path is set.
+The compose examples mount `/app/data` as persistent `backenddata`; production
+quadlets need their own persistent mount before enabling it. No production
+operations were performed. Production schema compatibility and workload
+performance have not been verified. Single-writer ownership and direct-SQL
+limitations remain as documented in CONFIGURATION.md.
+
+For future integration runs, set `CLINIC_REPLICA_TEST_DSN` to a disposable
+PostgreSQL database and run `go test -race ./internal/database/replica ./internal/app`.
+Without that variable, PostgreSQL integration tests skip; the remaining tests run.

@@ -138,6 +138,10 @@ services:
     environment:
       CLINIC_DB_DRIVER: postgres
       CLINIC_DB_DSN: ${CLINIC_DB_DSN:-postgres://${POSTGRES_USER:-clinic}:${POSTGRES_PASSWORD:-clinic}@host.containers.internal:5432/${POSTGRES_DB:-clinic}?sslmode=disable}
+      CLINIC_DB_BACKUP_PATH: ${CLINIC_DB_BACKUP_PATH:-}
+      CLINIC_DB_SYNC_INTERVAL: ${CLINIC_DB_SYNC_INTERVAL:-30s}
+      CLINIC_DB_OPERATION_TIMEOUT: ${CLINIC_DB_OPERATION_TIMEOUT:-10s}
+      CLINIC_DB_STARTUP_TIMEOUT: ${CLINIC_DB_STARTUP_TIMEOUT:-2m}
       CLINIC_API_KEY: ${CLINIC_API_KEY:?set CLINIC_API_KEY in .env}
       CLINIC_TIMEZONE: ${CLINIC_TIMEZONE:-Asia/Shanghai}
       TZ: ${TZ:-Asia/Shanghai}
@@ -174,6 +178,7 @@ services:
       MULTIMETER_S3_SECRET_ACCESS_KEY: ${MULTIMETER_S3_SECRET_ACCESS_KEY:-}
     volumes:
       - ./runtime_settings.json:/app/runtime_settings.json:ro
+      - backenddata:/app/data
     networks:
       - default
       - message-gateway
@@ -230,6 +235,7 @@ services:
       - "${ADMIN_FRONTEND_PORT:-5173}:80"
 
 volumes:
+  backenddata:
   redisdata:
   rustfsdata:
 

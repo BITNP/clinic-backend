@@ -87,8 +87,9 @@ services:
     build: .
     restart: unless-stopped
     depends_on:
+      # An initialized backend can start from SQLite while PostgreSQL is down.
       db:
-        condition: service_healthy
+        condition: service_started
       redis:
         condition: service_healthy
       rustfs-init:
@@ -96,6 +97,10 @@ services:
     environment:
       CLINIC_DB_DRIVER: ${CLINIC_DB_DRIVER:-postgres}
       CLINIC_DB_DSN: ${CLINIC_DB_DSN:-postgres://clinic:clinic@db:5432/clinic?sslmode=disable}
+      CLINIC_DB_BACKUP_PATH: ${CLINIC_DB_BACKUP_PATH:-}
+      CLINIC_DB_SYNC_INTERVAL: ${CLINIC_DB_SYNC_INTERVAL:-30s}
+      CLINIC_DB_OPERATION_TIMEOUT: ${CLINIC_DB_OPERATION_TIMEOUT:-10s}
+      CLINIC_DB_STARTUP_TIMEOUT: ${CLINIC_DB_STARTUP_TIMEOUT:-2m}
       CLINIC_API_KEY: ${CLINIC_API_KEY:-local-dev-key}
       CLINIC_TIMEZONE: ${CLINIC_TIMEZONE:-Asia/Shanghai}
       REDIS_ADDR: ${REDIS_ADDR:-redis:6379}
@@ -153,6 +158,7 @@ services:
       - "8080:8080"
     volumes:
       - ./runtime_settings.json:/app/runtime_settings.json:ro
+      - backenddata:/app/data
     networks:
       - default
       - message-gateway
@@ -163,6 +169,7 @@ networks:
     name: ${MESSAGE_GATEWAY_NETWORK:-message-gateway}
 
 volumes:
+  backenddata:
   pgdata18:
   redisdata:
   rustfsdata:

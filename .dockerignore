@@ -13,3 +13,11 @@ tests
 Dockerfile
 docker-compose.yml
 /napcat
+
+# Never copy local database/journal contents into an image.
+/data
+*.db
+*.db-wal
+*.db-shm
+*.db.lock
+*.db.lock-journal
