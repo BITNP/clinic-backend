@@ -124,23 +124,33 @@ func TestRecordTransitionJournalsNotificationSent(t *testing.T) {
 	if _, err := svc.MarkConfirmed(context.Background(), record.ID, 7); err != nil {
 		t.Fatalf("confirm record: %v", err)
 	}
+	drainJournaledStatusNotifications(t, db, notifier)
 
 	var events []journalmodel.Event
 	if err := db.Order("id").Find(&events).Error; err != nil {
 		t.Fatalf("load events: %v", err)
 	}
-	if len(events) != 2 {
-		t.Fatalf("events = %d, want 2: %+v", len(events), events)
+	if len(events) != 4 {
+		t.Fatalf("events = %d, want 4: %+v", len(events), events)
 	}
-	recordEvent, sentEvent := events[0], events[1]
-	if recordEvent.Action != "record.confirmed" || sentEvent.Action != "notification.sent" {
-		t.Fatalf("actions = %q, %q", recordEvent.Action, sentEvent.Action)
+	recordEvent, requestedEvent, attemptEvent, sentEvent := events[0], events[1], events[2], events[3]
+	if recordEvent.Action != "record.confirmed" ||
+		requestedEvent.Action != "notification.requested" ||
+		attemptEvent.Action != "notification.attempt_started" ||
+		sentEvent.Action != "notification.sent" {
+		t.Fatalf("actions = %q, %q, %q, %q", recordEvent.Action, requestedEvent.Action, attemptEvent.Action, sentEvent.Action)
 	}
 	if sentEvent.EntityType != "record" || sentEvent.EntityID != testutil.Itoa(record.ID) {
 		t.Fatalf("sent entity = %s/%s", sentEvent.EntityType, sentEvent.EntityID)
 	}
-	if sentEvent.CausedByEventID == nil || *sentEvent.CausedByEventID != recordEvent.ID {
-		t.Fatalf("sent cause = %v, want record event %d", sentEvent.CausedByEventID, recordEvent.ID)
+	if requestedEvent.CausedByEventID == nil || *requestedEvent.CausedByEventID != recordEvent.ID {
+		t.Fatalf("requested cause = %v, want record event %d", requestedEvent.CausedByEventID, recordEvent.ID)
+	}
+	if attemptEvent.CausedByEventID == nil || *attemptEvent.CausedByEventID != requestedEvent.ID {
+		t.Fatalf("attempt cause = %v, want requested event %d", attemptEvent.CausedByEventID, requestedEvent.ID)
+	}
+	if sentEvent.CausedByEventID == nil || *sentEvent.CausedByEventID != attemptEvent.ID {
+		t.Fatalf("sent cause = %v, want attempt event %d", sentEvent.CausedByEventID, attemptEvent.ID)
 	}
 
 	var details map[string]any
@@ -166,29 +176,31 @@ func TestRecordTransitionJournalsNotificationFailure(t *testing.T) {
 	if _, err := svc.MarkConfirmed(context.Background(), record.ID, 7); err != nil {
 		t.Fatalf("confirm record: %v", err)
 	}
+	drainJournaledStatusNotifications(t, db, notifier)
 
 	var events []journalmodel.Event
 	if err := db.Order("id").Find(&events).Error; err != nil {
 		t.Fatalf("load events: %v", err)
 	}
-	if len(events) != 2 {
-		t.Fatalf("events = %d, want 2: %+v", len(events), events)
+	if len(events) != 4 {
+		t.Fatalf("events = %d, want 4: %+v", len(events), events)
 	}
-	failed := events[1]
-	if failed.Action != "notification.failed" {
-		t.Fatalf("action = %q, want notification.failed", failed.Action)
+	retryEvent := events[3]
+	if retryEvent.Action != "notification.retry_scheduled" {
+		t.Fatalf("action = %q, want notification.retry_scheduled", retryEvent.Action)
 	}
-	if failed.CausedByEventID == nil || *failed.CausedByEventID != events[0].ID {
-		t.Fatalf("failed cause = %v, want %d", failed.CausedByEventID, events[0].ID)
+	if retryEvent.CausedByEventID == nil || *retryEvent.CausedByEventID != events[2].ID {
+		t.Fatalf("retry cause = %v, want %d", retryEvent.CausedByEventID, events[2].ID)
 	}
-	if strings.Contains(string(failed.Details), "secret@example.com") {
-		t.Fatalf("journal leaked raw error: %s", failed.Details)
+	if strings.Contains(string(retryEvent.Details), "secret@example.com") {
+		t.Fatalf("journal leaked raw error: %s", retryEvent.Details)
 	}
 	var details map[string]any
-	if err := json.Unmarshal(failed.Details, &details); err != nil {
+	if err := json.Unmarshal(retryEvent.Details, &details); err != nil {
 		t.Fatalf("decode details: %v", err)
 	}
-	if details["reason"] != "dingtalk_delivery_failed" {
+	errObj, _ := details["error"].(map[string]any)
+	if errObj["code"] != "dingtalk_delivery_failed" {
 		t.Fatalf("failure details = %+v", details)
 	}
 }
@@ -203,22 +215,24 @@ func TestRecordTransitionJournalsMissingNotificationContext(t *testing.T) {
 	if _, err := svc.MarkConfirmed(context.Background(), record.ID, 7); err != nil {
 		t.Fatalf("confirm record: %v", err)
 	}
+	drainJournaledStatusNotifications(t, db, notifier)
 
 	var events []journalmodel.Event
 	if err := db.Order("id").Find(&events).Error; err != nil {
 		t.Fatalf("load events: %v", err)
 	}
-	if len(events) != 2 || events[1].Action != "notification.failed" {
+	if len(events) != 4 || events[3].Action != "notification.retry_scheduled" {
 		t.Fatalf("events = %+v", events)
 	}
 	if len(notifier.notifications) != 0 {
 		t.Fatalf("notifications = %d, want 0", len(notifier.notifications))
 	}
 	var details map[string]any
-	if err := json.Unmarshal(events[1].Details, &details); err != nil {
+	if err := json.Unmarshal(events[3].Details, &details); err != nil {
 		t.Fatalf("decode details: %v", err)
 	}
-	if details["reason"] != "notification_context_unavailable" {
+	errObj, _ := details["error"].(map[string]any)
+	if errObj["code"] != "notification_context_unavailable" {
 		t.Fatalf("details = %+v", details)
 	}
 }
@@ -226,16 +240,6 @@ func TestRecordTransitionJournalsMissingNotificationContext(t *testing.T) {
 func TestNotificationJournalFailureDoesNotFailSentTransition(t *testing.T) {
 	notifier := &fakeTicketStatusNotifier{}
 	svc, db, record := setupTicketNotificationJournal(t, notifier)
-	if err := db.Exec(`
-		CREATE TRIGGER reject_notification_journal
-		BEFORE INSERT ON clinic_journal_event
-		WHEN NEW.action LIKE 'notification.%'
-		BEGIN
-			SELECT RAISE(ABORT, 'notification journal unavailable');
-		END
-	`).Error; err != nil {
-		t.Fatalf("create notification journal rejection trigger: %v", err)
-	}
 
 	view, err := svc.MarkConfirmed(context.Background(), record.ID, 7)
 	if err != nil {
@@ -244,15 +248,32 @@ func TestNotificationJournalFailureDoesNotFailSentTransition(t *testing.T) {
 	if view.Status != string(recordmodel.RecordStatusConfirmed) {
 		t.Fatalf("status = %q, want confirmed", view.Status)
 	}
+	if err := db.Exec(`
+		CREATE TRIGGER reject_notification_journal
+		BEFORE INSERT ON clinic_journal_event
+		WHEN NEW.action = 'notification.sent'
+		BEGIN
+			SELECT RAISE(ABORT, 'notification journal unavailable');
+		END
+	`).Error; err != nil {
+		t.Fatalf("create notification journal rejection trigger: %v", err)
+	}
+	rawDB := testutil.RawDB(t, db)
+	delivery := &recordservice.TicketStatusNotificationDelivery{
+		DB:       rawDB,
+		Notifier: notifier,
+		Journal:  journal.NewService(rawDB),
+	}
+	now := time.Now().UTC()
+	job, err := delivery.Claim(context.Background(), now)
+	if err != nil || job == nil {
+		t.Fatalf("claim = %+v, err = %v", job, err)
+	}
+	if err := delivery.Deliver(context.Background(), job, now); err == nil {
+		t.Fatal("expected Deliver() error when notification.sent journal fails")
+	}
 	if len(notifier.notifications) != 1 {
 		t.Fatalf("notifications = %d, want 1", len(notifier.notifications))
-	}
-	var events []journalmodel.Event
-	if err := db.Order("id").Find(&events).Error; err != nil {
-		t.Fatalf("load events: %v", err)
-	}
-	if len(events) != 1 || events[0].Action != "record.confirmed" {
-		t.Fatalf("events = %+v, want only record.confirmed", events)
 	}
 }
 
@@ -263,13 +284,14 @@ func TestRecordTransitionSkipsNotificationJournalWhenNotifierSkips(t *testing.T)
 	if _, err := svc.MarkConfirmed(context.Background(), record.ID, 7); err != nil {
 		t.Fatalf("confirm record: %v", err)
 	}
+	drainJournaledStatusNotifications(t, db, notifier)
 
 	var events []journalmodel.Event
 	if err := db.Order("id").Find(&events).Error; err != nil {
 		t.Fatalf("load events: %v", err)
 	}
-	if len(events) != 1 || events[0].Action != "record.confirmed" {
-		t.Fatalf("events = %+v, want only record.confirmed", events)
+	if len(events) != 4 || events[3].Action != "notification.cancelled" {
+		t.Fatalf("events = %+v, want notification.cancelled", events)
 	}
 	if notifier.calls != 1 {
 		t.Fatalf("notification calls = %d, want 1 skipped call", notifier.calls)
@@ -316,12 +338,17 @@ func TestAutomaticNoShowJournalsNotificationSent(t *testing.T) {
 	if noShow != 1 || completed != 0 {
 		t.Fatalf("counts = no_show %d, completed %d", noShow, completed)
 	}
+	drainJournaledStatusNotifications(t, db, notifier)
 
-	var event journalmodel.Event
-	if err := db.First(&event).Error; err != nil {
-		t.Fatalf("load event: %v", err)
+	var events []journalmodel.Event
+	if err := db.Order("id").Find(&events).Error; err != nil {
+		t.Fatalf("load events: %v", err)
 	}
-	if event.Action != "notification.sent" || event.CausedByEventID != nil {
+	if len(events) != 3 {
+		t.Fatalf("events = %d, want 3: %+v", len(events), events)
+	}
+	event := events[2]
+	if event.Action != "notification.sent" || event.CausedByEventID == nil || *event.CausedByEventID != events[1].ID {
 		t.Fatalf("event = %+v", event)
 	}
 	var details map[string]any
@@ -357,6 +384,31 @@ func setupTicketNotificationJournal(
 	}
 	seedTicketNotificationServiceDate(t, db, room.ID, &record)
 	return svc, db, &record
+}
+
+func drainJournaledStatusNotifications(
+	t *testing.T,
+	db *gorm.DB,
+	notifier recordservice.TicketStatusNotifier,
+) {
+	t.Helper()
+	rawDB := testutil.RawDB(t, db)
+	delivery := &recordservice.TicketStatusNotificationDelivery{
+		DB:       rawDB,
+		Notifier: notifier,
+		Journal:  journal.NewService(rawDB),
+	}
+	now := time.Now().UTC()
+	for range 10 {
+		job, err := delivery.Claim(context.Background(), now)
+		if err != nil {
+			t.Fatalf("claim notification: %v", err)
+		}
+		if job == nil {
+			return
+		}
+		_ = delivery.Deliver(context.Background(), job, now)
+	}
 }
 
 type controlledTicketStatusNotifier struct {

@@ -38,6 +38,7 @@ func migrateAdminRecordTestModels(t *testing.T, db *gorm.DB) {
 		&recordmodel.ClinicRecordRejection{},
 		&recordmodel.ClinicRecordReferral{},
 		&recordmodel.ClinicRecordDingTalkReminder{},
+		&recordmodel.ClinicRecordDingTalkNotification{},
 		&schedulingmodel.ClinicServiceDate{},
 		&staffmodel.ClinicStaff{},
 	); err != nil {

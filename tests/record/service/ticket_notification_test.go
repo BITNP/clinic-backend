@@ -396,6 +396,7 @@ func TestTicketTransitionsNotifySupportedStatuses(t *testing.T) {
 			if err := tt.transition(context.Background(), svc, record.ID); err != nil {
 				t.Fatalf("transition: %v", err)
 			}
+			deliverPendingStatusNotifications(t, db, notifier)
 			if len(notifier.notifications) != 1 {
 				t.Fatalf("notifications = %d, want 1", len(notifier.notifications))
 			}
@@ -426,6 +427,7 @@ func TestNoShowNotificationUsesCampusPolicyMode(t *testing.T) {
 			if _, err := svc.MarkNoShow(context.Background(), 7, record.ID); err != nil {
 				t.Fatalf("no-show: %v", err)
 			}
+			deliverPendingStatusNotifications(t, db, notifier)
 			if len(notifier.notifications) != 1 {
 				t.Fatalf("notifications = %d, want 1", len(notifier.notifications))
 			}
@@ -459,6 +461,7 @@ func TestConfirmToRoomNotifiesSelectedRoom(t *testing.T) {
 	if view.Campus != destination.Name {
 		t.Fatalf("view campus = %q, want %q", view.Campus, destination.Name)
 	}
+	deliverPendingStatusNotifications(t, db, notifier)
 	if len(notifier.notifications) != 1 {
 		t.Fatalf("notifications = %d, want 1", len(notifier.notifications))
 	}
@@ -525,8 +528,16 @@ func TestTicketNotificationFailureDoesNotFailTransition(t *testing.T) {
 	if view.Status != string(recordmodel.RecordStatusConfirmed) {
 		t.Fatalf("status = %s, want confirmed", view.Status)
 	}
+	deliverPendingStatusNotifications(t, db, notifier)
 	if len(notifier.notifications) != 1 {
 		t.Fatalf("notifications = %d, want 1", len(notifier.notifications))
+	}
+	var queued recordmodel.ClinicRecordDingTalkNotification
+	if err := db.First(&queued).Error; err != nil {
+		t.Fatalf("load queued notification: %v", err)
+	}
+	if queued.Status != "pending" || queued.Attempts != 1 {
+		t.Fatalf("queued = %+v, want pending with 1 attempt", queued)
 	}
 }
 
@@ -571,6 +582,7 @@ func TestCloseExpiredRecordsNotifiesNoShowGuests(t *testing.T) {
 	if noShow != 2 || completed != 0 {
 		t.Fatalf("counts = no_show %d, completed %d", noShow, completed)
 	}
+	deliverPendingStatusNotifications(t, db, notifier)
 	if len(notifier.notifications) != 2 {
 		t.Fatalf("notifications = %d, want 2", len(notifier.notifications))
 	}
@@ -581,5 +593,28 @@ func TestCloseExpiredRecordsNotifiesNoShowGuests(t *testing.T) {
 		if notification.RoomName != room.Name || notification.ServiceStart.IsZero() {
 			t.Errorf("notification details = %+v", notification)
 		}
+	}
+}
+
+func deliverPendingStatusNotifications(
+	t *testing.T,
+	db *gorm.DB,
+	notifier recordservice.TicketStatusNotifier,
+) {
+	t.Helper()
+	delivery := &recordservice.TicketStatusNotificationDelivery{
+		DB:       testutil.RawDB(t, db),
+		Notifier: notifier,
+	}
+	now := time.Now().UTC()
+	for range 10 {
+		job, err := delivery.Claim(context.Background(), now)
+		if err != nil {
+			t.Fatalf("claim notification: %v", err)
+		}
+		if job == nil {
+			return
+		}
+		_ = delivery.Deliver(context.Background(), job, now)
 	}
 }

@@ -412,6 +412,31 @@ func Run() {
 		go func() { defer close(done); worker.Run(ctx) }()
 	}
 
+	var dingtalkNotificationDone <-chan struct{}
+	{
+		cfg := dingtalkRuntime.Config()
+		delivery := &recordservice.TicketStatusNotificationDelivery{
+			DB:       rawDB,
+			Notifier: dingtalkRuntime,
+			Journal:  journalSvc,
+		}
+		worker := recordservice.NewTicketStatusNotificationWorker(delivery)
+		worker.PollInterval = cfg.Reminder.PollInterval
+		worker.DeliveryTimeout = 3*cfg.Timeout + 5*time.Second
+		worker.Config = func() recordservice.TicketStatusNotificationWorkerConfig {
+			current := dingtalkRuntime.Config()
+			return recordservice.TicketStatusNotificationWorkerConfig{
+				Enabled:         current.Enabled,
+				PollInterval:    current.Reminder.PollInterval,
+				DeliveryTimeout: 3*current.Timeout + 5*time.Second,
+			}
+		}
+		adminRecordSvc.SetTicketNotificationWake(worker.Wake)
+		done := make(chan struct{})
+		dingtalkNotificationDone = done
+		go func() { defer close(done); worker.Run(ctx) }()
+	}
+
 	if napcatClient != nil {
 		go napcatClient.Run(ctx)
 		log.Printf("legacy in-process message manager enabled at %s (sender %s); prefer message-gateway", msgCfg.NapCat.BaseURL, msgCfg.SenderKey)
@@ -487,6 +512,13 @@ func Run() {
 		case <-reminderDone:
 		case <-time.After(5 * time.Second):
 			log.Println("reminder worker shutdown timed out")
+		}
+	}
+	if dingtalkNotificationDone != nil {
+		select {
+		case <-dingtalkNotificationDone:
+		case <-time.After(5 * time.Second):
+			log.Println("dingtalk ticket notification worker shutdown timed out")
 		}
 	}
 	if err := redisClient.Close(); err != nil {
