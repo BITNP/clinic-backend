@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"clinic-backend/internal/changes"
 	"clinic-backend/internal/database"
 	llmmodel "clinic-backend/internal/llm/model"
 )
@@ -60,7 +61,8 @@ func KnownConsumers() []string {
 // Manager owns the configured models, consumer policies, and the runtime
 // connectivity state used for failover.
 type Manager struct {
-	db *database.DB
+	db      *database.DB
+	syncSvc *changes.SyncService
 
 	mu        sync.RWMutex
 	health    map[uint]Health
@@ -76,6 +78,13 @@ func NewManager(db *database.DB) *Manager {
 		revisions: make(map[uint]uint64),
 		switchers: make(map[string]*Switcher),
 	}
+}
+
+// SetSyncService wires the change counter bumped after every health check so
+// clients can redirect their model-pool refresh instead of polling it.
+// Callers must set it before Run starts.
+func (m *Manager) SetSyncService(syncSvc *changes.SyncService) {
+	m.syncSvc = syncSvc
 }
 
 // Target is a resolved model configuration for one consumer.

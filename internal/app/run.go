@@ -164,6 +164,7 @@ func Run() {
 	// poll Snapshot and refresh when a value differs from their last-seen one.
 	syncSvc := changes.NewSyncService(changes.NewRedisStore(redisClient))
 	journalSvc.SetSyncService(syncSvc)
+	llmSvc.SetSyncService(syncSvc)
 	syncH := changes.NewSyncHandler(syncSvc, runtimeSettings.SyncPollInterval)
 	syncH.SetIntervalGetter(func() time.Duration { return configSvc.Current().SyncPollInterval })
 

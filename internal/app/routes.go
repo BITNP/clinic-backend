@@ -237,7 +237,11 @@ func (h routeHandlers) router() *gin.Engine {
 	// ── Admin: LLM model pool ─────────────────────────────────────────────
 	// Model credentials and consumer policies are superadmin-only.
 	llm := r.Group("/api/admin/llm")
-	llm.Use(h.adminAuth, authhandler.RequireSuperAdmin)
+	llm.Use(
+		h.adminAuth,
+		authhandler.RequireSuperAdmin,
+		changes.SyncBumpMiddleware(h.syncSvc, changes.SyncGroupModel),
+	)
 	{
 		llm.GET("/pool", h.llmH.GetPool)
 		llm.POST("/models", h.llmH.CreateModel)

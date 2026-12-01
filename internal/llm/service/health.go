@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"clinic-backend/internal/agent"
+	"clinic-backend/internal/changes"
 	llmmodel "clinic-backend/internal/llm/model"
 )
 
@@ -161,6 +162,9 @@ func (m *Manager) checkModel(ctx context.Context, model llmmodel.ClinicLLMModel)
 	}
 	m.mu.Unlock()
 
+	// The stored verdict and timestamp changed even when the status did not.
+	m.bumpSyncCounter()
+
 	if previous.Status != health.Status {
 		if health.Status == HealthDown {
 			log.Printf("llm pool: model %q is unavailable: %s", model.Name, health.Error)
@@ -169,6 +173,19 @@ func (m *Manager) checkModel(ctx context.Context, model llmmodel.ClinicLLMModel)
 		}
 	}
 	return health
+}
+
+// bumpSyncCounter tells clients the pool's stored health and check time moved.
+// It is best-effort: a counter backend outage must never fail a check.
+func (m *Manager) bumpSyncCounter() {
+	if m.syncSvc == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), changes.SyncBumpTimeout)
+	defer cancel()
+	if err := m.syncSvc.Bump(ctx, changes.SyncGroupModel); err != nil {
+		log.Printf("llm pool: bump sync counter failed: %v", err)
+	}
 }
 
 func (m *Manager) revisionOf(id uint) uint64 {
