@@ -18,6 +18,8 @@ const (
 	SyncGroupAnnouncement SyncGroup = "announcement"
 	SyncGroupConfig       SyncGroup = "config"
 	SyncGroupJournal      SyncGroup = "journal"
+	SyncGroupModel        SyncGroup = "model"
+	SyncGroupInfra        SyncGroup = "infra"
 )
 
 // allSyncGroups lists every group reported by Snapshot. Keep this in one place
@@ -31,6 +33,8 @@ var allSyncGroups = []SyncGroup{
 	SyncGroupAnnouncement,
 	SyncGroupConfig,
 	SyncGroupJournal,
+	SyncGroupModel,
+	SyncGroupInfra,
 }
 
 // syncKeyPrefix namespaces the counters inside Redis.
