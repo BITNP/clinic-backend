@@ -91,8 +91,11 @@ func TestInfrastructureRoutesAuthorization(t *testing.T) {
 	var authCalls atomic.Int32
 	checks := InfrastructureChecks{}.Check
 	router := NewRouter(RouterConfig{
-		MonitorToken:   "test-monitor-token",
-		Infrastructure: func(ctx context.Context) InfrastructureStatus { calls.Add(1); return checks(ctx) },
+		MonitorToken: "test-monitor-token",
+		Infrastructure: func() (InfrastructureStatus, bool) {
+			calls.Add(1)
+			return checks(context.Background()), true
+		},
 		AdminAuth: func(c *gin.Context) {
 			authCalls.Add(1)
 			role := c.GetHeader("X-Test-Role")

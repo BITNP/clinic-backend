@@ -325,6 +325,12 @@ func Run() {
 	adminAuth := authhandler.NewAdminAuthMiddleware(authCfg)
 	optionalAuth := authhandler.NewOptionalAdminAuthMiddleware(authCfg)
 
+	// Probe once before the router starts so both infrastructure endpoints serve
+	// a complete report immediately; later rounds run on the configured interval.
+	infraMon := newInfraMonitor(db.infrastructureChecks(redisClient, storageSvc), syncSvc)
+	infraMon.Probe(ctx)
+	go infraMon.Run(ctx, func() time.Duration { return configSvc.Current().InfraCheckInterval })
+
 	r := NewRouter(RouterConfig{
 		AnnouncementH:  announcementH,
 		ServiceDateH:   serviceDateH,
@@ -348,7 +354,7 @@ func Run() {
 		SyncSvc:        syncSvc,
 		RedisClient:    redisClient,
 		DatabaseHealth: db.healthCheck(),
-		Infrastructure: db.infrastructureChecks(redisClient, storageSvc).Check,
+		Infrastructure: infraMon.Snapshot,
 		MonitorToken:   os.Getenv("CLINIC_MONITOR_TOKEN"),
 		PhotoH:         photoH,
 		MultimeterH:    multimeterH,

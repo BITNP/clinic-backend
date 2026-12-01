@@ -27,6 +27,7 @@ type InfrastructureStatus struct {
 	Redis         InfrastructureComponent `json:"redis"`
 	RustFS        InfrastructureComponent `json:"rustfs"`
 	DatabaseReady bool                    `json:"database_ready"`
+	CheckedAt     time.Time               `json:"checked_at"`
 }
 
 // InfrastructureChecks owns read-only checks against physical dependencies.
@@ -72,6 +73,7 @@ func (checks InfrastructureChecks) Check(ctx context.Context) InfrastructureStat
 		}()
 	}
 	workers.Wait()
+	result.CheckedAt = time.Now()
 	result.Postgres.InUse = active == "postgres"
 	result.SQLite.InUse = active == "sqlite"
 	result.Redis.InUse = checks.Redis != nil
@@ -116,14 +118,21 @@ func (d *applicationDatabase) infrastructureChecks(redis redisPinger, storage in
 	return checks
 }
 
-func infrastructureHandler(check func(context.Context) InfrastructureStatus) gin.HandlerFunc {
+// infrastructureHandler serves the last completed probe. It never probes, so a
+// client read cannot change the report or bump the infrastructure counter.
+func infrastructureHandler(snapshot func() (InfrastructureStatus, bool)) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		c.Header("Cache-Control", "no-store")
-		if check == nil {
+		if snapshot == nil {
 			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "infrastructure checks not configured"})
 			return
 		}
-		c.JSON(http.StatusOK, check(c.Request.Context()))
+		status, ready := snapshot()
+		if !ready {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "infrastructure checks not ready"})
+			return
+		}
+		c.JSON(http.StatusOK, status)
 	}
 }
 

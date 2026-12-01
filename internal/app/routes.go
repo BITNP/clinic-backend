@@ -1,8 +1,6 @@
 package app
 
 import (
-	"context"
-
 	"clinic-backend/internal/announcement"
 	authhandler "clinic-backend/internal/auth/handler"
 	"clinic-backend/internal/changes"
@@ -47,7 +45,7 @@ type RouterConfig struct {
 	SyncSvc        *changes.SyncService
 	RedisClient    *redis.Client
 	DatabaseHealth DatabaseHealthCheck
-	Infrastructure func(context.Context) InfrastructureStatus
+	Infrastructure func() (InfrastructureStatus, bool)
 	MonitorToken   string
 }
 
@@ -108,7 +106,7 @@ type routeHandlers struct {
 	syncSvc        *changes.SyncService
 	redisClient    *redis.Client
 	databaseHealth DatabaseHealthCheck
-	infrastructure func(context.Context) InfrastructureStatus
+	infrastructure func() (InfrastructureStatus, bool)
 	monitorToken   string
 }
 
