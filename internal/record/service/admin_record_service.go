@@ -24,11 +24,12 @@ var (
 )
 
 type AdminRecordService struct {
-	db       *database.DB
-	tagSvc   *taggingservice.RecordTagService
-	actions  *RecordActionService
-	notifier TicketStatusNotifier
-	journal  *journal.Service
+	db               *database.DB
+	tagSvc           *taggingservice.RecordTagService
+	actions          *RecordActionService
+	notifier         TicketStatusNotifier
+	notificationWake func()
+	journal          *journal.Service
 }
 
 func NewAdminRecordService(db *database.DB) *AdminRecordService {
@@ -51,6 +52,12 @@ func (s *AdminRecordService) SetRecordActionService(actions *RecordActionService
 // successful ticket state transitions.
 func (s *AdminRecordService) SetTicketStatusNotifier(notifier TicketStatusNotifier) {
 	s.notifier = notifier
+}
+
+// SetTicketNotificationWake attaches a non-blocking wake callback invoked
+// after a persistent status notification is queued.
+func (s *AdminRecordService) SetTicketNotificationWake(wake func()) {
+	s.notificationWake = wake
 }
 
 // SetJournalService enables durable, transactional record history.

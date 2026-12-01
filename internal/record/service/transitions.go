@@ -31,6 +31,7 @@ func (s *AdminRecordService) runTransition(ctx context.Context, id uint, spec tr
 	var entry RecordActionEntry
 	var operationID string
 	var journalEventID uint64
+	var notificationQueued bool
 	if s.journal != nil {
 		var err error
 		operationID, err = journal.NewOperationID()
@@ -106,6 +107,19 @@ func (s *AdminRecordService) runTransition(ctx context.Context, id uint, spec tr
 		if spec.augmentEntry != nil {
 			spec.augmentEntry(&entry)
 		}
+		roomTransfer := spec.notificationTransfer != nil && *spec.notificationTransfer
+		notificationQueued, err = s.enqueueTicketStatusNotificationTx(
+			ctx,
+			tx,
+			record,
+			spec.notificationReason,
+			roomTransfer,
+			journalEventID,
+			now,
+		)
+		if err != nil {
+			return err
+		}
 		view, err = s.buildViewTx(tx, record)
 		return err
 	})
@@ -113,8 +127,10 @@ func (s *AdminRecordService) runTransition(ctx context.Context, id uint, spec tr
 		return AdminRecordView{}, err
 	}
 	s.recordAction(ctx, entry)
-	roomTransfer := spec.notificationTransfer != nil && *spec.notificationTransfer
-	s.notifyTicketStatusChange(ctx, record, spec.notificationReason, roomTransfer, journalEventID)
+	if notificationQueued {
+		s.wakeTicketNotificationWorker()
+		bumpJournalSync(ctx, s.journal, "record notification requested")
+	}
 	if err := s.applyRevertibleOne(ctx, spec.actorID, record, &view); err != nil {
 		return AdminRecordView{}, err
 	}

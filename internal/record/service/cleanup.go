@@ -20,6 +20,7 @@ func (s *AdminRecordService) CloseExpiredRecords(ctx context.Context, cutoff tim
 		recordmodel.RecordStatusInProgress,
 	}
 	var noShowRecords []recordmodel.ClinicRecord
+	var notificationsQueued bool
 
 	err = database.WithTx(ctx, s.db.DB, func(tx *sql.Tx) error {
 		args := make([]any, 0, len(noShowStatuses)+2)
@@ -59,6 +60,13 @@ func (s *AdminRecordService) CloseExpiredRecords(ctx context.Context, cutoff tim
 		for _, record := range noShowRecords {
 			if _, err := s.applyNoShowBanTx(ctx, tx, record, noShowAt); err != nil {
 				return fmt.Errorf("apply no-show ban for record %d: %w", record.ID, err)
+			}
+			queued, err := s.enqueueTicketStatusNotificationTx(ctx, tx, record, "", false, 0, noShowAt)
+			if err != nil {
+				return fmt.Errorf("enqueue no-show notification for record %d: %w", record.ID, err)
+			}
+			if queued {
+				notificationsQueued = true
 			}
 		}
 
@@ -106,8 +114,9 @@ func (s *AdminRecordService) CloseExpiredRecords(ctx context.Context, cutoff tim
 	if err != nil {
 		return noShowCount, completedCount, err
 	}
-	for _, record := range noShowRecords {
-		s.notifyTicketStatusChange(ctx, record, "", false, 0)
+	if notificationsQueued {
+		s.wakeTicketNotificationWorker()
+		bumpJournalSync(ctx, s.journal, "record notification requested")
 	}
 	return
 }

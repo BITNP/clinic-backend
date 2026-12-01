@@ -5,7 +5,6 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"log"
 	"strings"
 	"text/template"
 	"time"
@@ -39,8 +38,6 @@ type TicketNotificationDelivery struct {
 	MessageID string
 	Skipped   bool
 }
-
-const ticketNotificationJournalTimeout = 5 * time.Second
 
 // TicketStatusNotifier delivers a ticket status change to the guest.
 type TicketStatusNotifier interface {
@@ -308,132 +305,91 @@ func parseTicketNotificationTemplate(name, raw string) (*template.Template, erro
 	return tmpl, nil
 }
 
-// notifyTicketStatusChange is best-effort. The ticket transition has already
-// committed, so a delivery failure must not roll it back or fail the caller.
-func (s *AdminRecordService) notifyTicketStatusChange(
+func (s *AdminRecordService) wakeTicketNotificationWorker() {
+	if s.notificationWake != nil {
+		s.notificationWake()
+	}
+}
+
+func (s *AdminRecordService) enqueueTicketStatusNotificationTx(
 	ctx context.Context,
+	tx *sql.Tx,
 	record recordmodel.ClinicRecord,
 	reason string,
 	roomTransfer bool,
 	causedByEventID uint64,
-) {
+	now time.Time,
+) (bool, error) {
 	if s.notifier == nil || !isNotifiableTicketStatus(record.Status) {
-		return
+		return false, nil
 	}
 	if availability, ok := s.notifier.(ticketNotificationAvailability); ok &&
 		!availability.NotificationsEnabled() {
-		return
+		return false, nil
 	}
-	details, err := s.loadTicketNotificationDetails(ctx, record)
+	now = now.UTC()
+	var notificationID uint
+	err := tx.QueryRowContext(
+		ctx,
+		`INSERT INTO clinic_record_dingtalk_notification
+		 (record_id, record_status, reason, room_transfer, caused_by_event_id, status, attempts, next_attempt_at, claim_token, last_error, created_at, updated_at)
+		 VALUES ($1, $2, $3, $4, $5, $6, 0, $7, '', '', $7, $7)
+		 RETURNING id`,
+		record.ID,
+		string(record.Status),
+		reason,
+		roomTransfer,
+		causedByEventID,
+		reminderStatusPending,
+		now,
+	).Scan(&notificationID)
 	if err != nil {
-		log.Printf("record %d %s notification: %v", record.ID, record.Status, err)
-		s.journalTicketNotificationOutcome(
-			record,
-			roomTransfer,
-			false,
-			causedByEventID,
-			TicketNotificationDelivery{},
-			"notification_context_unavailable",
-		)
-		return
+		return false, fmt.Errorf("enqueue dingtalk notification for record %d: %w", record.ID, err)
 	}
-	delivery, err := s.notifier.Notify(ctx, TicketStatusNotification{
-		RecordID:         record.ID,
-		User:             record.User,
-		Status:           record.Status,
-		Reason:           reason,
-		RoomName:         details.RoomName,
-		RoomAddress:      details.RoomAddress,
-		RoomTransfer:     roomTransfer,
-		NoShowBanEnabled: details.NoShowBanEnabled,
-		BanDurationHours: details.BanDurationHours,
-		ServiceStart:     details.ServiceStart,
-		ServiceEnd:       details.ServiceEnd,
-	})
-	if err != nil {
-		log.Printf("record %d %s notification: %v", record.ID, record.Status, err)
-		s.journalTicketNotificationOutcome(
-			record,
-			roomTransfer,
-			details.NoShowBanEnabled,
-			causedByEventID,
-			TicketNotificationDelivery{},
-			"dingtalk_delivery_failed",
-		)
-		return
-	}
-	if delivery.Skipped {
-		return
-	}
-	s.journalTicketNotificationOutcome(record, roomTransfer, details.NoShowBanEnabled, causedByEventID, delivery, "")
-}
-
-func (s *AdminRecordService) journalTicketNotificationOutcome(
-	record recordmodel.ClinicRecord,
-	roomTransfer bool,
-	noShowBanEnabled bool,
-	causedByEventID uint64,
-	delivery TicketNotificationDelivery,
-	failureCode string,
-) {
 	if s.journal == nil {
-		return
+		return true, nil
 	}
 	operationID, err := journal.NewOperationID()
 	if err != nil {
-		log.Printf("record %d notification journal: %v", record.ID, err)
-		return
-	}
-	action := "notification.sent"
-	details := map[string]any{
-		"version":             1,
-		"kind":                "record_status",
-		"channel":             "dingtalk",
-		"recipient":           map[string]any{"type": "customer"},
-		"template_key":        ticketNotificationTemplateKey(record.Status, roomTransfer, noShowBanEnabled),
-		"record_status":       string(record.Status),
-		"room_transfer":       roomTransfer,
-		"no_show_ban_enabled": noShowBanEnabled,
-	}
-	if failureCode == "" {
-		details["confirmation"] = "message_center_send_success"
-		if delivery.MessageID != "" {
-			details["message_center_msg_id"] = delivery.MessageID
-		}
-	} else {
-		action = "notification.failed"
-		details["reason"] = failureCode
-		details["error"] = map[string]any{
-			"code":    failureCode,
-			"message": "The DingTalk status notification did not complete.",
-		}
+		return false, fmt.Errorf("prepare dingtalk notification journal: %w", err)
 	}
 	var cause *uint64
 	if causedByEventID != 0 {
 		id := causedByEventID
 		cause = &id
 	}
-	journalCtx, cancel := context.WithTimeout(context.Background(), ticketNotificationJournalTimeout)
-	defer cancel()
-	err = database.WithTx(journalCtx, s.db.DB, func(tx *sql.Tx) error {
-		_, err := journal.InsertTx(journalCtx, tx, journal.EventInput{
-			OccurredAt:      time.Now().UTC(),
-			ActorType:       journal.ActorSystem,
-			ActorID:         "dingtalk_notifier",
-			Action:          action,
-			EntityType:      "record",
-			EntityID:        recordEntityID(record.ID),
-			OperationID:     operationID,
-			CausedByEventID: cause,
-			Details:         details,
-		})
-		return err
+	eventID, err := journal.InsertTx(ctx, tx, journal.EventInput{
+		OccurredAt:      now,
+		ActorType:       journal.ActorSystem,
+		ActorID:         "dingtalk_notifier",
+		Action:          "notification.requested",
+		EntityType:      "record",
+		EntityID:        recordEntityID(record.ID),
+		OperationID:     operationID,
+		CausedByEventID: cause,
+		Details: map[string]any{
+			"version":         1,
+			"notification_id": notificationID,
+			"kind":            "record_status",
+			"channel":         "dingtalk",
+			"recipient":       map[string]any{"type": "customer"},
+			"record_status":   string(record.Status),
+			"room_transfer":   roomTransfer,
+			"next_attempt_at": now.Format(time.RFC3339Nano),
+		},
 	})
 	if err != nil {
-		log.Printf("record %d notification journal: %v", record.ID, err)
-		return
+		return false, err
 	}
-	bumpJournalSync(journalCtx, s.journal, "record notification outcome")
+	if _, err := tx.ExecContext(
+		ctx,
+		"UPDATE clinic_record_dingtalk_notification SET requested_event_id = $1 WHERE id = $2",
+		eventID,
+		notificationID,
+	); err != nil {
+		return false, fmt.Errorf("link dingtalk notification %d requested event: %w", notificationID, err)
+	}
+	return true, nil
 }
 
 func ticketNotificationTemplateKey(status recordmodel.RecordStatus, roomTransfer, noShowBanEnabled bool) string {
@@ -466,16 +422,17 @@ type ticketNotificationDetails struct {
 	BanDurationHours int64
 }
 
-func (s *AdminRecordService) loadTicketNotificationDetails(
+func loadTicketNotificationDetails(
 	ctx context.Context,
+	db *database.DB,
 	record recordmodel.ClinicRecord,
 ) (ticketNotificationDetails, error) {
 	var details ticketNotificationDetails
 	datePredicate := "d.date = $2"
-	if s.db.Driver == database.DriverSQLite {
+	if db.Driver == database.DriverSQLite {
 		datePredicate = "date(d.date) = date($2)"
 	}
-	err := s.db.QueryRowContext(
+	err := db.QueryRowContext(
 		ctx,
 		fmt.Sprintf(`SELECT r.name, r.address, d.start_time, d.end_time,
 		        COALESCE(c.no_show_ban_enabled, FALSE), COALESCE(c.no_show_ban_duration_hours, 0)

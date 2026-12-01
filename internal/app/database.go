@@ -79,6 +79,7 @@ func databaseModels() []any {
 		&recordmodel.ClinicRecordRejection{},
 		&recordmodel.ClinicRecordReferral{},
 		&recordmodel.ClinicRecordDingTalkReminder{},
+		&recordmodel.ClinicRecordDingTalkNotification{},
 		&authmodel.AuthSession{},
 		&schedulingmodel.ClinicWorkSchedule{},
 		&schedulingmodel.ClinicWorkScheduleWeekday{},
