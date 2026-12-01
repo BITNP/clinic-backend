@@ -3137,6 +3137,38 @@ curl -X POST "$BASE/api/tickets?username=$USERNAME" \
   -d '{"realname":"张三","phone_num":"13800000000","campus":"北区医务室","appointment_time":"2026-11-02","description":"风扇异响","model":"ThinkPad X1","password":"123456"}'
 ```
 
+### `GET /api/tickets/ban-status`
+
+**Description:** Returns whether the caller currently has an active ticket ban,
+along with remaining time, expiration time, and reason.
+
+**Query parameters:**
+
+| Name | Type | Required | Description |
+| --- | --- | --- | --- |
+| `username` | string | yes | Caller user id (client auth). |
+| `campus_id` | integer | no | Optional campus id; when provided, checks global bans or bans for that campus. When omitted, prefers a global ban and otherwise returns the active campus ban with the latest expiration time. |
+
+**Response `200 OK`** — ban status object:
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `banned` | boolean | Whether an active ban applies. |
+| `remaining_seconds` | integer | Remaining seconds until expiration (`0` when not banned). |
+| `expirate_at` | string or null | RFC3339 timestamp at which the ban expires, or `null` when not banned. |
+| `reason` | string | Ban reason (`""` when not banned). |
+| `scope` | string or null | `"global"`, `"campus"`, or `null` when not banned. |
+| `campus_id` | integer or null | Campus id for a campus ban, or `null`. |
+
+**Error responses:** `400`, `401`, `500`.
+
+**curl**
+
+```bash
+curl "$BASE/api/tickets/ban-status?username=$USERNAME" \
+  -H "Date: $DATE" -H "X-API-KEY: $KEY"
+```
+
 ### `GET /api/tickets/working`
 
 **Description:** Returns the caller's single unfinished booking, if any.

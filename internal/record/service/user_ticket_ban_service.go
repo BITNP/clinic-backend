@@ -376,3 +376,31 @@ func (s *UserTicketBanService) IsBanned(userID string, campusID *uint, at time.T
 	}
 	return ban != nil, nil
 }
+
+// ActiveBanForUser returns the most relevant active ban for userID at the
+// supplied time. When campusID is provided, it matches global or that campus
+// (via ActiveBan). When campusID is nil, it prefers a global ban and otherwise
+// returns the active campus ban with the latest expiration time.
+func (s *UserTicketBanService) ActiveBanForUser(userID string, campusID *uint, at time.Time) (*recordmodel.ClinicUserTicketBan, error) {
+	if campusID != nil {
+		return s.ActiveBan(userID, campusID, at)
+	}
+	userID = strings.TrimSpace(userID)
+	if userID == "" {
+		return nil, nil
+	}
+	query := `SELECT ` + userTicketBanColumns + `
+		FROM clinic_user_ticket_ban
+		WHERE user_id = $1
+		  AND expirate_at > $2
+		ORDER BY CASE WHEN campus_id IS NULL THEN 0 ELSE 1 END, expirate_at DESC, id ASC
+		LIMIT 1`
+	ban, err := scanUserTicketBan(s.db.QueryRow(query, userID, at.UTC()))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("find active user ticket ban for user: %w", err)
+	}
+	return &ban, nil
+}

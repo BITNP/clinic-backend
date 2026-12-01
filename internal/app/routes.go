@@ -357,6 +357,7 @@ func (h routeHandlers) router() *gin.Engine {
 	{
 		ticket.GET("", h.ticketH.List)
 		ticket.POST("", h.ticketH.Create)
+		ticket.GET("/ban-status", h.userTicketBanH.BanStatus)
 		ticket.GET("/working", h.ticketH.Working)
 		ticket.GET("/finished", h.ticketH.Finished)
 		ticket.GET("/:id", h.ticketH.Get)

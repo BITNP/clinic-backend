@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"math"
 	"net/http"
 	"strconv"
 	"time"
@@ -185,6 +186,72 @@ func (h *UserTicketBanHandler) Delete(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusNoContent, nil)
+}
+
+type banStatusView struct {
+	Banned           bool                              `json:"banned"`
+	RemainingSeconds int64                             `json:"remaining_seconds"`
+	ExpirateAt       *string                           `json:"expirate_at"`
+	Reason           string                            `json:"reason"`
+	Scope            *recordservice.UserTicketBanScope `json:"scope"`
+	CampusID         *uint                             `json:"campus_id"`
+}
+
+// BanStatus returns whether the authenticated client user currently has an
+// active ticket ban, along with remaining time, expiration time, and reason.
+func (h *UserTicketBanHandler) BanStatus(c *gin.Context) {
+	username := c.GetString("user")
+	if username == "" {
+		c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "missing user"})
+		return
+	}
+
+	var campusID *uint
+	if raw := c.Query("campus_id"); raw != "" {
+		id, err := strconv.ParseUint(raw, 10, 64)
+		if err != nil || id == 0 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid campus_id"})
+			return
+		}
+		parsed := uint(id)
+		campusID = &parsed
+	}
+
+	now := time.Now().UTC()
+	ban, err := h.svc.ActiveBanForUser(username, campusID, now)
+	if err != nil {
+		writeUserTicketBanError(c, err)
+		return
+	}
+	if ban == nil {
+		c.JSON(http.StatusOK, banStatusView{
+			Banned:           false,
+			RemainingSeconds: 0,
+			ExpirateAt:       nil,
+			Reason:           "",
+			Scope:            nil,
+			CampusID:         nil,
+		})
+		return
+	}
+
+	remainingSeconds := int64(math.Ceil(ban.ExpirateAt.Sub(now).Seconds()))
+	if remainingSeconds < 0 {
+		remainingSeconds = 0
+	}
+	scope := recordservice.UserTicketBanScopeGlobal
+	if ban.CampusID != nil {
+		scope = recordservice.UserTicketBanScopeCampus
+	}
+	expirateAt := ban.ExpirateAt.UTC().Format(time.RFC3339Nano)
+	c.JSON(http.StatusOK, banStatusView{
+		Banned:           true,
+		RemainingSeconds: remainingSeconds,
+		ExpirateAt:       &expirateAt,
+		Reason:           ban.Reason,
+		Scope:            &scope,
+		CampusID:         ban.CampusID,
+	})
 }
 
 var userTicketBanErrorMappings = []httpx.ErrStatus{

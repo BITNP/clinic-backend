@@ -3,9 +3,11 @@ package handler_test
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
+	authhandler "clinic-backend/internal/auth/handler"
 	recordhandler "clinic-backend/internal/record/handler"
 	recordmodel "clinic-backend/internal/record/model"
 	recordservice "clinic-backend/internal/record/service"
@@ -39,6 +41,7 @@ func setupUserTicketBanHandlerRouter(t *testing.T) (*gin.Engine, *gorm.DB, *room
 	r.POST("/api/admin/user-ticket-bans", h.Create)
 	r.PUT("/api/admin/user-ticket-bans/:id", h.Update)
 	r.DELETE("/api/admin/user-ticket-bans/:id", h.Delete)
+	r.GET("/api/tickets/ban-status", authhandler.ClientAuthMiddleware(testutil.TicketAPIKey, 5*time.Minute), h.BanStatus)
 	return r, db, &campus
 }
 
@@ -199,5 +202,112 @@ func TestUserTicketBanHandler_ValidationAndConflict(t *testing.T) {
 				t.Fatalf("expected %d, got %d: %s", tc.want, got.Code, got.Body.String())
 			}
 		})
+	}
+}
+
+func TestUserTicketBanHandler_BanStatus(t *testing.T) {
+	r, db, campus := setupUserTicketBanHandlerRouter(t)
+	otherCampus := roommodel.ClinicCampus{Name: "Secondary"}
+	if err := db.Create(&otherCampus).Error; err != nil {
+		t.Fatalf("seed other campus: %v", err)
+	}
+
+	type banStatusResp struct {
+		Banned           bool    `json:"banned"`
+		RemainingSeconds int64   `json:"remaining_seconds"`
+		ExpirateAt       *string `json:"expirate_at"`
+		Reason           string  `json:"reason"`
+		Scope            *string `json:"scope"`
+		CampusID         *uint   `json:"campus_id"`
+	}
+
+	getStatus := func(rawQuery string) (int, banStatusResp) {
+		t.Helper()
+		req := testutil.SignedTicketReq(http.MethodGet, "/api/tickets/ban-status", nil, "u1")
+		if rawQuery != "" {
+			req.URL.RawQuery += "&" + rawQuery
+		}
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		var out banStatusResp
+		if w.Code == http.StatusOK {
+			if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+				t.Fatalf("decode ban status: %v", err)
+			}
+		}
+		return w.Code, out
+	}
+
+	// Unauthenticated request fails.
+	unauth := testutil.DoRequest(t, r, http.MethodGet, "/api/tickets/ban-status?username=u1", nil)
+	if unauth.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated: expected 401, got %d", unauth.Code)
+	}
+
+	// Invalid campus_id fails.
+	badCampusCode, _ := getStatus("campus_id=0")
+	if badCampusCode != http.StatusBadRequest {
+		t.Fatalf("invalid campus_id: expected 400, got %d", badCampusCode)
+	}
+
+	// User with no ban.
+	code, resp := getStatus("")
+	if code != http.StatusOK || resp.Banned || resp.RemainingSeconds != 0 || resp.ExpirateAt != nil || resp.Reason != "" || resp.Scope != nil || resp.CampusID != nil {
+		t.Fatalf("unbanned user = (%d, %+v)", code, resp)
+	}
+
+	// Expired ban is ignored.
+	expired := recordmodel.ClinicUserTicketBan{
+		UserID:     "u1",
+		CampusID:   &campus.ID,
+		Reason:     "old ban",
+		ExpirateAt: time.Now().Add(-1 * time.Hour).UTC(),
+	}
+	if err := db.Create(&expired).Error; err != nil {
+		t.Fatalf("seed expired ban: %v", err)
+	}
+	code, resp = getStatus("")
+	if code != http.StatusOK || resp.Banned {
+		t.Fatalf("expired ban should not be active: (%d, %+v)", code, resp)
+	}
+
+	// Active campus ban.
+	campusExpiry := time.Now().Add(2 * time.Hour).UTC().Truncate(time.Second)
+	campusBan := recordmodel.ClinicUserTicketBan{
+		UserID:     "u1",
+		CampusID:   &campus.ID,
+		Reason:     "no show at main",
+		ExpirateAt: campusExpiry,
+	}
+	if err := db.Create(&campusBan).Error; err != nil {
+		t.Fatalf("seed campus ban: %v", err)
+	}
+
+	// Without campus_id: returns active campus ban.
+	code, resp = getStatus("")
+	if code != http.StatusOK || !resp.Banned || resp.RemainingSeconds <= 0 || resp.ExpirateAt == nil || resp.Reason != "no show at main" || resp.Scope == nil || *resp.Scope != "campus" || resp.CampusID == nil || *resp.CampusID != campus.ID {
+		t.Fatalf("campus ban without filter = (%d, %+v)", code, resp)
+	}
+
+	// With non-matching campus_id: not banned there.
+	code, resp = getStatus("campus_id=" + testutil.Itoa(otherCampus.ID))
+	if code != http.StatusOK || resp.Banned {
+		t.Fatalf("other campus should not be banned: (%d, %+v)", code, resp)
+	}
+
+	// Global ban takes precedence over campus ban.
+	globalExpiry := time.Now().Add(48 * time.Hour).UTC().Truncate(time.Second)
+	globalBan := recordmodel.ClinicUserTicketBan{
+		UserID:     "u1",
+		CampusID:   nil,
+		Reason:     "global restriction",
+		ExpirateAt: globalExpiry,
+	}
+	if err := db.Create(&globalBan).Error; err != nil {
+		t.Fatalf("seed global ban: %v", err)
+	}
+	code, resp = getStatus("campus_id=" + testutil.Itoa(campus.ID))
+	if code != http.StatusOK || !resp.Banned || resp.Scope == nil || *resp.Scope != "global" || resp.CampusID != nil || resp.Reason != "global restriction" {
+		t.Fatalf("global ban precedence = (%d, %+v)", code, resp)
 	}
 }
