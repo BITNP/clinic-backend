@@ -166,20 +166,6 @@ func (h *Handler) DeleteModel(c *gin.Context) {
 	c.JSON(http.StatusNoContent, nil)
 }
 
-// CheckModel probes one model now and returns its connectivity.
-func (h *Handler) CheckModel(c *gin.Context) {
-	id, ok := httpx.ParseID(c)
-	if !ok {
-		return
-	}
-	health, err := h.svc.CheckModel(c.Request.Context(), id)
-	if err != nil {
-		writeLLMError(c, err)
-		return
-	}
-	c.JSON(http.StatusOK, health)
-}
-
 // ReplacePolicy stores the ordered model policy of a consumer.
 func (h *Handler) ReplacePolicy(c *gin.Context) {
 	var req replacePolicyRequest

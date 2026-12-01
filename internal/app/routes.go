@@ -243,7 +243,6 @@ func (h routeHandlers) router() *gin.Engine {
 		llm.POST("/models", h.llmH.CreateModel)
 		llm.PUT("/models/:id", h.llmH.UpdateModel)
 		llm.DELETE("/models/:id", h.llmH.DeleteModel)
-		llm.POST("/models/:id/check", h.llmH.CheckModel)
 		llm.PUT("/policies/:consumer", h.llmH.ReplacePolicy)
 	}
 

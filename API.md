@@ -1493,8 +1493,8 @@ Health object:
 The health verdict is runtime state: `status` and `error` reset to `unknown`
 when the backend restarts or a model's configuration changes. The last check
 time is persisted on the model as `last_checked_at`, so it survives restarts and
-is cleared when the model is edited. Checks run on
-`LLM_MODEL_HEALTH_CHECK_INTERVAL` and on explicit requests.
+is cleared when the model is edited. Checks run only in the backend, on
+`LLM_MODEL_HEALTH_CHECK_INTERVAL`; clients cannot trigger a probe.
 
 Policy object:
 
@@ -1613,22 +1613,6 @@ deleted; remove it from the policy first.
 
 ```bash
 curl -X DELETE "$BASE/api/admin/llm/models/1" \
-  -b cookies.txt -H "X-CSRF-Token: $CSRF"
-```
-
-### `POST /api/admin/llm/models/{id}/check`
-
-**Description:** Probes one model now with a minimal chat completion and stores
-the result. The request waits for the provider up to the model timeout.
-
-**Response `200 OK`** — health object.
-
-**Error responses:** `401`, `403`, `404`.
-
-**curl**
-
-```bash
-curl -X POST "$BASE/api/admin/llm/models/1/check" \
   -b cookies.txt -H "X-CSRF-Token: $CSRF"
 ```
 

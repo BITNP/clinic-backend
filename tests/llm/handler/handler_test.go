@@ -1,6 +1,7 @@
 package handler_test
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -235,8 +236,8 @@ func TestDeleteModelReportsPolicyReference(t *testing.T) {
 	}
 }
 
-func TestCheckModelReportsHealth(t *testing.T) {
-	r, _ := setupLLMRouter(t, authhandler.RoleSuperAdmin)
+func TestBackendCheckUpdatesPoolHealth(t *testing.T) {
+	r, svc := setupLLMRouter(t, authhandler.RoleSuperAdmin)
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -246,44 +247,33 @@ func TestCheckModelReportsHealth(t *testing.T) {
 	}))
 	defer server.Close()
 
-	created := decodeModel(t, doJSON(t, r, http.MethodPost, "/api/admin/llm/models",
-		`{"name":"live","api_key":"key","base_url":"`+server.URL+`","model":"test-model"}`))
-	id := int(created["id"].(float64))
+	doJSON(t, r, http.MethodPost, "/api/admin/llm/models",
+		`{"name":"live","api_key":"key","base_url":"`+server.URL+`","model":"test-model"}`)
 
-	recorder := doJSON(t, r, http.MethodPost, "/api/admin/llm/models/"+itoa(id)+"/check", "")
-	if recorder.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200: %s", recorder.Code, recorder.Body.String())
-	}
-	var health struct {
-		Status    string  `json:"status"`
-		CheckedAt *string `json:"checked_at"`
-	}
-	if err := json.Unmarshal(recorder.Body.Bytes(), &health); err != nil {
-		t.Fatalf("decode health: %v", err)
-	}
-	if health.Status != "up" {
-		t.Errorf("status = %q, want up", health.Status)
-	}
-	if health.CheckedAt == nil {
-		t.Error("checked_at is missing")
-	}
+	// Checks are backend-only: the settings page cannot trigger one.
+	svc.CheckAll(context.Background())
 
 	pool := doJSON(t, r, http.MethodGet, "/api/admin/llm/pool", "")
 	var poolBody struct {
 		Models []struct {
 			LastCheckedAt *string `json:"last_checked_at"`
+			Health        struct {
+				Status    string  `json:"status"`
+				CheckedAt *string `json:"checked_at"`
+			} `json:"health"`
 		} `json:"models"`
 	}
 	if err := json.Unmarshal(pool.Body.Bytes(), &poolBody); err != nil {
 		t.Fatalf("decode pool: %v", err)
 	}
-	if len(poolBody.Models) != 1 || poolBody.Models[0].LastCheckedAt == nil {
-		t.Fatalf("pool last_checked_at = %#v, want a timestamp", poolBody.Models)
+	if len(poolBody.Models) != 1 {
+		t.Fatalf("models = %d, want 1", len(poolBody.Models))
 	}
-
-	missing := doJSON(t, r, http.MethodPost, "/api/admin/llm/models/999/check", "")
-	if missing.Code != http.StatusNotFound {
-		t.Fatalf("missing model status = %d, want 404", missing.Code)
+	if poolBody.Models[0].Health.Status != "up" || poolBody.Models[0].Health.CheckedAt == nil {
+		t.Errorf("health = %+v, want an up verdict with checked_at", poolBody.Models[0].Health)
+	}
+	if poolBody.Models[0].LastCheckedAt == nil {
+		t.Error("last_checked_at was not persisted")
 	}
 }
 
