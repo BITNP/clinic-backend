@@ -38,6 +38,7 @@ const (
 	runtimeSettingMessageGatewayTimeout             = "MESSAGE_GATEWAY_TIMEOUT"
 	runtimeSettingTaggerPoolSize                    = "TAGGER_AGENT_POOL_SIZE"
 	runtimeSettingLLMHealthCheckInterval            = "LLM_MODEL_HEALTH_CHECK_INTERVAL"
+	runtimeSettingInfraCheckInterval                = "INFRA_CHECK_INTERVAL"
 	runtimeSettingRecordPhotoMaxSizeBytes           = "RECORD_PHOTO_MAX_SIZE_BYTES"
 	runtimeSettingDingTalkNotifyEnabled             = "DINGTALK_NOTIFY_ENABLED"
 	runtimeSettingDingTalkBaseURL                   = "DINGTALK_BASE_URL"
@@ -132,6 +133,7 @@ var runtimeSettingExpectedTypes = map[string]configmodel.ConfigValueType{
 	runtimeSettingMessageGatewayTimeout:             configmodel.ConfigValueTypeString,
 	runtimeSettingTaggerPoolSize:                    configmodel.ConfigValueTypeInt,
 	runtimeSettingLLMHealthCheckInterval:            configmodel.ConfigValueTypeString,
+	runtimeSettingInfraCheckInterval:                configmodel.ConfigValueTypeString,
 	runtimeSettingRecordPhotoMaxSizeBytes:           configmodel.ConfigValueTypeInt,
 	runtimeSettingDingTalkNotifyEnabled:             configmodel.ConfigValueTypeBoolean,
 	runtimeSettingDingTalkBaseURL:                   configmodel.ConfigValueTypeString,
@@ -315,6 +317,7 @@ type RuntimeSettings struct {
 	MessageGatewayTimeout                 time.Duration
 	TaggerAgentPoolSize                   int
 	LLMModelHealthCheckInterval           time.Duration
+	InfraCheckInterval                    time.Duration
 	DingTalk                              DingTalkRuntimeSettings
 }
 
@@ -569,6 +572,8 @@ func loadRuntimeSettings(q interface{ QueryRow(string, ...any) *sql.Row }) (Runt
 			settings.TaggerAgentPoolSize, err = strconv.Atoi(normalized)
 		case runtimeSettingLLMHealthCheckInterval:
 			settings.LLMModelHealthCheckInterval, err = time.ParseDuration(normalized)
+		case runtimeSettingInfraCheckInterval:
+			settings.InfraCheckInterval, err = time.ParseDuration(normalized)
 		case runtimeSettingDingTalkNotifyEnabled:
 			settings.DingTalk.Enabled = normalized == "true"
 		case runtimeSettingDingTalkBaseURL:
@@ -790,6 +795,15 @@ func validateRuntimeSettingValue(name, raw string) (string, error) {
 		}
 		return strconv.Itoa(size), nil
 	case runtimeSettingLLMHealthCheckInterval:
+		duration, err := parseRuntimeDuration(name, value)
+		if err != nil {
+			return "", err
+		}
+		if duration < 10*time.Second {
+			return "", fmt.Errorf("%w: %s must be at least 10s", ErrConfigValueInvalid, name)
+		}
+		return formatRuntimeDuration(duration), nil
+	case runtimeSettingInfraCheckInterval:
 		duration, err := parseRuntimeDuration(name, value)
 		if err != nil {
 			return "", err

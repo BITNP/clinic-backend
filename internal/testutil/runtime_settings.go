@@ -14,6 +14,7 @@ func RuntimeSettingsValues() map[string]string {
 		"STAFF_VERSION":                             "0",
 		"TAGGER_AGENT_POOL_SIZE":                    "4",
 		"LLM_MODEL_HEALTH_CHECK_INTERVAL":           "1m",
+		"INFRA_CHECK_INTERVAL":                      "20s",
 		"RECORD_ACTION_WINDOW":                      "5m",
 		"RECORD_PHOTO_MAX_COUNT":                    "9",
 		"RECORD_PHOTO_MAX_SIZE_BYTES":               "10485760",

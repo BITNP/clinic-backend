@@ -57,6 +57,17 @@
       "role_level": "superadmin"
     },
     {
+      "name": "INFRA_CHECK_INTERVAL",
+      "display_name": "基础设施检测间隔",
+      "hint": "后台探测数据库、Redis 和照片存储的周期，至少 10 秒。修改后下一轮检测生效。",
+      "value_type": "string",
+      "group": "system",
+      "sort_order": 3,
+      "is_required": true,
+      "role_level": "admin",
+      "default": "20s"
+    },
+    {
       "name": "RECORD_ACTION_WINDOW",
       "display_name": "操作撤销时限",
       "value_type": "string",
