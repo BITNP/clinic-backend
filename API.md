@@ -203,13 +203,15 @@ curl "$BASE/healthz"
 ### `GET /api/admin/infrastructure`
 
 **Description:** Read-only infrastructure diagnostics. Requires an authenticated
-admin or superadmin; staff access is forbidden. Checks the configured physical
-PostgreSQL and SQLite connections independently with `SELECT 1`, Redis with
-`PING`, and RustFS through authenticated access to the configured photo bucket
-(`HeadBucket`, no object writes). Checks run concurrently with a shared
-two-second deadline. The response is not cached and does not initiate database
-failover, replay, or synchronization. Results are a best-effort snapshot; the
-background worker can change database selection while checks run.
+admin or superadmin; staff access is forbidden. The backend probes the
+configured physical PostgreSQL and SQLite connections independently with
+`SELECT 1`, Redis with `PING`, and RustFS through authenticated access to the
+configured photo bucket (`HeadBucket`, no object writes). Probes run in the
+backend at startup and then every `INFRA_CHECK_INTERVAL`, concurrently, with a
+shared two-second deadline. Both infrastructure endpoints return the last
+completed report; reading them never probes, initiates failover or replay, or
+bumps the `infra` counter. Results are a best-effort snapshot; the replication
+worker can change database selection while probes run.
 
 **Request body / parameters:** None.
 
@@ -220,7 +222,8 @@ background worker can change database selection while checks run.
 | `postgres`, `sqlite`, `redis`, `rustfs` | object | Component connectivity and selection. |
 | `<component>.status` | string | `up`, `down` (including timeout/authentication failure), or `not_configured`. |
 | `<component>.in_use` | boolean | Currently selected/configured for application use, independently of connectivity. Exactly one configured database is selected. Redis and RustFS stay selected during outages. |
-| `database_ready` | boolean | The selected database answered the check and the replication manager admits operations. False while blocked by journal recovery or when readiness inspection times out waiting for an active transaction. This is not a guarantee that a later write or external operation will succeed. |
+| `database_ready` | boolean | The selected database answered the last probe and the replication manager admitted operations. False while blocked by journal recovery or when readiness inspection timed out. This is not a guarantee that a later write or external operation will succeed. |
+| `checked_at` | string | RFC 3339 time when the backend completed the probe that produced this report. |
 
 ```json
 {
@@ -228,7 +231,8 @@ background worker can change database selection while checks run.
   "sqlite": {"status": "up", "in_use": true},
   "redis": {"status": "up", "in_use": true},
   "rustfs": {"status": "up", "in_use": true},
-  "database_ready": true
+  "database_ready": true,
+  "checked_at": "2026-11-29T12:00:00Z"
 }
 ```
 
@@ -236,7 +240,8 @@ background worker can change database selection while checks run.
 for insufficient role; `500 Internal Server Error` if session/staff lookup fails.
 Authentication depends on the existing session and
 database infrastructure; use the machine endpoint below during dependency
-outages. `503 Service Unavailable` if the status collector is not configured.
+outages. `503 Service Unavailable` if the status collector is not configured or
+has not completed its first probe.
 Responses never include credentials, connection strings, or raw probe errors.
 
 **curl**
@@ -248,7 +253,7 @@ curl "$BASE/api/admin/infrastructure" -b cookies.txt
 ### `GET /internal/infrastructure`
 
 **Description:** Machine-readable version of the admin infrastructure endpoint.
-Uses the same collector and response but authenticates using the startup-only
+Uses the same stored report but authenticates using the startup-only
 `CLINIC_MONITOR_TOKEN`, independently of staff accounts, databases, Redis, and
 CAS. Disabled when that token is empty. This route is not made private by its
 name: configure network ingress separately if external access is undesired.
@@ -259,8 +264,9 @@ name: configure network ingress separately if external access is undesired.
 | --- | --- | --- |
 | `Authorization` | yes | `Bearer <CLINIC_MONITOR_TOKEN>`. Query-string tokens are not accepted. |
 
-**Response `200 OK`:** Same component objects and `database_ready` field as
-`GET /api/admin/infrastructure`, including when all dependencies are down.
+**Response `200 OK`:** Same component objects, `database_ready`, and
+`checked_at` fields as `GET /api/admin/infrastructure`, including when all
+dependencies are down.
 
 **Error responses:** `401 Unauthorized` with `{"error":"unauthorized"}` for a
 missing or invalid bearer token; `404 Not Found` when the token is not configured;
@@ -1170,6 +1176,7 @@ The backend seeds and reserves `SYNC_POLL_INTERVAL`, `STAFF_VERSION`,
 `MESSAGE_GATEWAY_URL`, `MESSAGE_GATEWAY_ACCOUNT`,
 `MESSAGE_GATEWAY_ACCOUNT_TOKEN`, `MESSAGE_GATEWAY_TIMEOUT`,
 `TAGGER_AGENT_POOL_SIZE`, `LLM_MODEL_HEALTH_CHECK_INTERVAL`,
+`INFRA_CHECK_INTERVAL`,
 `DINGTALK_NOTIFY_ENABLED`, `DINGTALK_BASE_URL`, `DINGTALK_APP_CODE`,
 `DINGTALK_APP_KEY`, `DINGTALK_APP_SECRET`, `DINGTALK_TIMEOUT`,
 `DINGTALK_REMINDER_LEAD_TIME`, `DINGTALK_REMINDER_POLL_INTERVAL`,
@@ -2774,9 +2781,13 @@ changes. Counters are best-effort: a Redis failure is logged and never fails the
 underlying write.
 
 Groups: `record`, `room`, `work_schedule`, `service_date`, `staff`,
-`announcement`, `config`, `journal`. Successful record and configuration writes
-bump `journal` alongside their domain group. Background reminder journal writes
-bump `journal` directly. Reads and failed writes do not bump counters. The
+`announcement`, `config`, `journal`, `model`, `infra`. Successful record and
+configuration writes bump `journal` alongside their domain group. Background
+reminder journal writes bump `journal` directly. `model` bumps on model
+create/update/delete, policy changes, and every completed health check: each
+check advances the stored `last_checked_at` even when the verdict does not
+change. `infra` bumps after every completed backend probe round, including when
+only `checked_at` moved. Reads and failed writes do not bump counters. The
 counter contains no settings or journal values.
 
 ### `GET /api/admin/sync`
@@ -2795,7 +2806,9 @@ the admin-prefixed path is retained for compatibility.
   "staff": 2,
   "announcement": 7,
   "config": 1,
-  "journal": 18
+  "journal": 18,
+  "model": 6,
+  "infra": 12
 }
 ```
 

@@ -36,6 +36,7 @@ an error.
   "STAFF_VERSION": "0",
   "TAGGER_AGENT_POOL_SIZE": "4",
   "LLM_MODEL_HEALTH_CHECK_INTERVAL": "1m",
+  "INFRA_CHECK_INTERVAL": "20s",
   "RECORD_ACTION_WINDOW": "5m",
   "RECORD_PHOTO_MAX_COUNT": "9",
   "RECORD_PHOTO_MAX_SIZE_BYTES": "10485760",
@@ -80,6 +81,7 @@ tabs refresh their sync interval periodically.
 | `MESSAGE_GATEWAY_TIMEOUT` | `5s` | Positive Go duration used as one reminder gateway request timeout. |
 | `TAGGER_AGENT_POOL_SIZE` | `4` | Long-lived models and sessions per tag set. Minimum `1`. |
 | `LLM_MODEL_HEALTH_CHECK_INTERVAL` | `1m` | Model connectivity check period. At least `10s`; the next check uses a changed value. |
+| `INFRA_CHECK_INTERVAL` | `20s` | Infrastructure probe period for PostgreSQL, SQLite, Redis, and RustFS. At least `10s`; the next round uses a changed value. |
 
 These names are reserved: their `value_type`, required flag, write-only flag,
 role level, and value validation are enforced by the config service.
@@ -222,11 +224,13 @@ prompt; a session is reset when its context reaches the model's
 A model's `timeout_seconds` bounds both one provider call and waiting for an
 idle session. The API key is never returned by the API and is stored with the
 model. `LLM_MODEL_HEALTH_CHECK_INTERVAL` controls how often the backend probes
-every configured model with a minimal chat completion; the settings page also
-offers an immediate check. The verdict is process-local and starts as
-`unknown` after a restart. Each check stores its completion time on the model
-as `last_checked_at`, which survives restarts, is cleared when the model is
-edited, and is shown in the settings table.
+every configured model with a minimal chat completion. Clients cannot trigger a
+probe; the settings page only displays the latest backend verdict. The verdict
+is process-local and starts as `unknown` after a restart. Each check stores its
+completion time on the model as `last_checked_at`, which survives restarts, is
+cleared when the model is edited, and is shown in the settings table. Every
+completed check bumps the `model` sync counter so open settings pages refresh
+that table instead of polling it.
 
 Switching models is planned before it is applied. The backend builds the
 candidate generation first, then swaps it in after in-flight tag jobs finish,
@@ -443,8 +447,9 @@ Inside Compose, `MONITOR_MESSAGE_GATEWAY_URL` sets the monitor's
 `MESSAGE_GATEWAY_ACCOUNT_TOKEN` are required for the production stack to start.
 
 `/healthz` checks Redis and, when replication is enabled, managed database
-readiness. The optional infrastructure target separately checks PostgreSQL,
-SQLite, Redis, and authenticated RustFS photo-bucket access. It reports fallback
+readiness. The optional infrastructure target reports the backend's latest
+probe of PostgreSQL, SQLite, Redis, and authenticated RustFS photo-bucket
+access. It reports fallback
 or loss of database redundancy as degraded, and unusable active database,
 Redis, or RustFS as unavailable, with thresholded alerts and recovery messages.
 It does not replace the existing backend/frontend probes. The
@@ -454,9 +459,13 @@ JavaScript or check the public ingress path. See
 
 The admin view is `GET /api/admin/infrastructure` (admin/superadmin login).
 The machine view is `GET /internal/infrastructure`, authenticated only by
-`Authorization: Bearer <CLINIC_MONITOR_TOKEN>`. Both return `status` and `in_use`
-for each dependency and `database_ready`. Checks run concurrently with a shared
-two-second deadline and do not trigger failover or synchronization. Reports are
+`Authorization: Bearer <CLINIC_MONITOR_TOKEN>`. Both return `status`, `in_use`,
+`database_ready`, and `checked_at` from the last completed backend probe.
+Probes run once at startup and then every `INFRA_CHECK_INTERVAL`; a read never
+probes and cannot trigger failover or synchronization. The monitor therefore
+sees the backend's latest completed round and can lag by up to one interval.
+Each completed round bumps the `infra` sync counter, which open settings pages
+use to refresh. Reports are
 best-effort snapshots; selection can change concurrently. No secrets or raw
 connection errors are returned. Bucket access does not test object writes or
 other buckets. See `API.md` for the full contract.
