@@ -37,7 +37,8 @@ func DefaultNoShowBanPolicy() NoShowBanPolicy {
 type SelectionPolicy string
 
 const (
-	// SelectionPolicyBalanced spreads bookings by selecting the fewest tickets.
+	// SelectionPolicyBalanced spreads bookings by selecting the lowest ticket
+	// rate, that is ticket count divided by total capacity.
 	SelectionPolicyBalanced SelectionPolicy = "balanced"
 	// SelectionPolicyFulfill fills rooms in ascending ID order.
 	SelectionPolicyFulfill SelectionPolicy = "fulfill"

@@ -294,13 +294,14 @@ func TestCampusSelectionAndRecordFilterPostgres(t *testing.T) {
 	}
 	var ids []uint
 	day := calendar.DateInLocation(time.Now().AddDate(0, 0, 1), nil)
+	capacities := []uint{10, 3}
 	for i, name := range []string{"room-a", "room-b"} {
 		room, err := roomSvc.Create(roomservice.CreateRoomInput{Name: name, Address: "here", CampusID: campus.ID})
 		if err != nil {
 			t.Fatal(err)
 		}
 		ids = append(ids, room.ID)
-		date := schedulingmodel.ClinicServiceDate{RoomID: &room.ID, Date: day, StartTime: day, EndTime: day.Add(time.Hour), Capacity: 3, Title: "test"}
+		date := schedulingmodel.ClinicServiceDate{RoomID: &room.ID, Date: day, StartTime: day, EndTime: day.Add(time.Hour), Capacity: capacities[i], Title: "test"}
 		if err := gormDB.Create(&date).Error; err != nil {
 			t.Fatal(err)
 		}
@@ -309,7 +310,7 @@ func TestCampusSelectionAndRecordFilterPostgres(t *testing.T) {
 		}
 	}
 	selected, err := roomSvc.PreferredRoom(context.Background(), campus, day, roomservice.ListRoomFilter{})
-	if err != nil || selected == nil || *selected != ids[1] {
+	if err != nil || selected == nil || *selected != ids[0] {
 		t.Fatalf("balanced selection: %v, %v", selected, err)
 	}
 	policy := roommodel.SelectionPolicyFulfill

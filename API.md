@@ -2962,8 +2962,9 @@ curl "$BASE/api/campuses?username=$USERNAME" \
 Disabled rooms are included unless `enabled=true`, but are never recommended.
 `preferred_room_id` recommends a room for ticket insertion on the required date.
 Only enabled rooms with a service date and remaining capacity are eligible.
-`balanced` chooses the fewest tickets (ties: lowest room id); `fulfill` chooses
-the lowest room id until full, then the next eligible room. Counts match booking:
+`balanced` chooses the lowest ticket rate, ticket count divided by capacity
+(ties: lowest room id); `fulfill` chooses the lowest room id until full, then the
+next eligible room. Counts match booking:
 rejected, referred and no-show tickets are excluded; completed tickets are also
 excluded for future dates. Today is determined in the configured clinic timezone.
 Selection respects name/type filters across all matching rooms independently of

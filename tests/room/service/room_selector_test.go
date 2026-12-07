@@ -23,6 +23,8 @@ func TestPreferredRoom(t *testing.T) {
 		want       int // 0 means no recommendation; otherwise room index + 1
 	}{
 		{"balanced", roommodel.SelectionPolicyBalanced, [2]int{7, 2}, [2]uint{10, 10}, 2},
+		{"balanced uses ticket rate", roommodel.SelectionPolicyBalanced, [2]int{2, 3}, [2]uint{10, 100}, 2},
+		{"balanced rate tie", roommodel.SelectionPolicyBalanced, [2]int{1, 2}, [2]uint{10, 20}, 1},
 		{"fulfill", roommodel.SelectionPolicyFulfill, [2]int{7, 2}, [2]uint{10, 10}, 1},
 		{"balanced tie", roommodel.SelectionPolicyBalanced, [2]int{2, 2}, [2]uint{10, 10}, 1},
 		{"fulfill advances", roommodel.SelectionPolicyFulfill, [2]int{10, 2}, [2]uint{10, 10}, 2},

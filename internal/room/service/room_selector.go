@@ -50,7 +50,10 @@ func (s *RoomService) PreferredRoom(ctx context.Context, campus roommodel.Clinic
 	}
 	query += " ORDER BY "
 	if campus.SelectionPolicy == roommodel.SelectionPolicyBalanced {
-		query += "COALESCE(tickets.ticket_count, 0) ASC, "
+		// Eligible rooms always have capacity above their ticket count, so the
+		// divisor is positive. Multiplying by 1.0 forces real division instead of
+		// SQLite's integer division.
+		query += "COALESCE(tickets.ticket_count, 0) * 1.0 / d.capacity ASC, "
 	}
 	query += "r.id ASC LIMIT 1"
 	var id uint
