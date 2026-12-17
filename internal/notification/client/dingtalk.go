@@ -306,6 +306,9 @@ func findDingTalkDetail(status MessageStatus) (MessageDetail, error) {
 
 func isDingTalkDetailPending(detail MessageDetail) bool {
 	switch strings.ToLower(strings.TrimSpace(detail.Status)) {
+	case "consume":
+		// The queue consumer can pick up a message before DingTalk reports delivery.
+		return detail.SendFailedCount == 0 && detail.UnauthorizedCount == 0 && strings.TrimSpace(detail.ErrorMsg) == ""
 	case "send_mq", "send_pending", "send_ing", "send_wait", "sending", "pending", "queued":
 		return true
 	default:

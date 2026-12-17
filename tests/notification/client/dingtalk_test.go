@@ -230,6 +230,13 @@ func TestDingTalkClientSendAndCheckStatus(t *testing.T) {
 			wantErr: "unauthorized 1",
 		},
 		{
+			name: "consume with explicit delivery failure",
+			statusData: `{"msgId":"message-1","detail":[{
+				"platform":"dingTalk","status":"consume","sendFailedCount":1
+			}]}`,
+			wantErr: "failed 1",
+		},
+		{
 			name:       "missing dingtalk detail",
 			statusData: `{"msgId":"message-1","status":"send_mq","detail":[]}`,
 			wantErr:    "missing dingTalk detail",
@@ -238,6 +245,7 @@ func TestDingTalkClientSendAndCheckStatus(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			var checks atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				switch r.URL.Path {
@@ -246,6 +254,7 @@ func TestDingTalkClientSendAndCheckStatus(t *testing.T) {
 				case "/prod-api/msg-center/api/send/msg":
 					fmt.Fprint(w, `{"code":200,"data":{"msgId":"message-1"}}`)
 				case "/prod-api/msg-center/api/get/result":
+					checks.Add(1)
 					fmt.Fprintf(w, `{"code":200,"data":%s}`, tt.statusData)
 				default:
 					http.NotFound(w, r)
@@ -262,6 +271,9 @@ func TestDingTalkClientSendAndCheckStatus(t *testing.T) {
 				Title:     "提醒",
 				Content:   "审核工单",
 			})
+			if got := checks.Load(); got != 1 {
+				t.Fatalf("status calls = %d, want 1", got)
+			}
 			if tt.wantErr == "" {
 				if err != nil {
 					t.Fatalf("SendAndCheckStatus() error = %v", err)
@@ -279,16 +291,21 @@ func TestDingTalkClientSendAndCheckStatus(t *testing.T) {
 }
 
 func TestDingTalkClientSendAndCheckStatusPollsQueuedDelivery(t *testing.T) {
-	var statusCalls atomic.Int32
+	var sendCalls, statusCalls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/prod-api/auth/open/platform/getToken":
 			fmt.Fprint(w, `{"code":200,"data":{"access_token":"token-1","expires_in":10}}`)
 		case "/prod-api/msg-center/api/send/msg":
+			sendCalls.Add(1)
 			fmt.Fprint(w, `{"code":200,"data":{"msgId":"message-1"}}`)
 		case "/prod-api/msg-center/api/get/result":
-			if statusCalls.Add(1) == 1 {
+			if r.URL.Query().Get("msgId") != "message-1" {
+				t.Errorf("unexpected status query: %s", r.URL.RawQuery)
+			}
+			switch statusCalls.Add(1) {
+			case 1:
 				fmt.Fprint(w, `{
 					"code":200,
 					"data":{
@@ -306,6 +323,12 @@ func TestDingTalkClientSendAndCheckStatusPollsQueuedDelivery(t *testing.T) {
 						}]
 					}
 				}`)
+				return
+			case 2:
+				fmt.Fprint(w, `{"code":200,"data":{"msgId":"message-1","status":"send_mq","detail":[{
+					"platform":"dingTalk","status":"consume","statusMsg":"已消费","errorMsg":"",
+					"sendSuccessCount":0,"sendFailedCount":0,"unauthorizedCount":0
+				}]}}`)
 				return
 			}
 			fmt.Fprint(w, `{
@@ -349,8 +372,11 @@ func TestDingTalkClientSendAndCheckStatusPollsQueuedDelivery(t *testing.T) {
 	if status.Detail[0].Status != "send_success" || status.Detail[0].SendSuccessCount != 1 {
 		t.Fatalf("status detail = %+v, want send_success", status.Detail[0])
 	}
-	if got := statusCalls.Load(); got != 2 {
-		t.Fatalf("status calls = %d, want 2", got)
+	if got := sendCalls.Load(); got != 1 {
+		t.Fatalf("send calls = %d, want 1", got)
+	}
+	if got := statusCalls.Load(); got != 3 {
+		t.Fatalf("status calls = %d, want 3", got)
 	}
 }
 
