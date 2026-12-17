@@ -30,7 +30,7 @@ func TestLiquidMetalTagSet(t *testing.T) {
 	if strings.Contains(set.Prompt, "{{TABLE}}") {
 		t.Error("prompt still contains the {{TABLE}} placeholder")
 	}
-	for _, want := range []string{"液金机型表", "GX701L", "RTX 2080 SUPER", "【判定目标】", "【常见普通款边界】", "【判定示例】"} {
+	for _, want := range []string{"液金机型表", "GX701L", "RTX 2080 SUPER", "【判定目标】", "【常见普通款边界】", "【判定示例】", "天选全系列", "2025 华硕天选6 Pro → non_liquid_metal"} {
 		if !strings.Contains(set.Prompt, want) {
 			t.Errorf("prompt missing %q", want)
 		}
