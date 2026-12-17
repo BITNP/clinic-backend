@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"clinic-backend/internal/changes"
 	configservice "clinic-backend/internal/config/service"
 	notificationclient "clinic-backend/internal/notification/client"
 	recordservice "clinic-backend/internal/record/service"
@@ -16,6 +17,7 @@ import (
 type dingTalkRuntimeState struct {
 	config   DingTalkConfig
 	notifier *recordservice.DingTalkTicketNotifier
+	status   *dingTalkStatusTracker
 }
 
 type dingTalkSenderFactory func(notificationclient.Config) (recordservice.DingTalkStatusSender, error)
@@ -27,6 +29,7 @@ type dingTalkRuntimeManager struct {
 	mu      sync.Mutex
 	active  atomic.Pointer[dingTalkRuntimeState]
 	pending *dingTalkRuntimeState
+	syncSvc *changes.SyncService
 }
 
 func newDingTalkRuntimeManager(location *time.Location) *dingTalkRuntimeManager {
@@ -87,13 +90,15 @@ func (m *dingTalkRuntimeManager) Activate(settings configservice.RuntimeSettings
 	}
 
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	if m.pending == nil || m.pending.config != cfg {
+		m.mu.Unlock()
 		return
 	}
 	m.active.Store(m.pending)
 	logDingTalkRuntime(cfg)
 	m.pending = nil
+	m.mu.Unlock()
+	m.bumpSync()
 }
 
 func (m *dingTalkRuntimeManager) Config() DingTalkConfig {
@@ -134,6 +139,7 @@ func (m *dingTalkRuntimeManager) NotifyReminder(
 }
 
 func (m *dingTalkRuntimeManager) build(cfg DingTalkConfig) (*dingTalkRuntimeState, error) {
+	status := newDingTalkStatusTracker(m.bumpSync)
 	var sender recordservice.DingTalkStatusSender
 	if cfg.Enabled {
 		var err error
@@ -144,6 +150,7 @@ func (m *dingTalkRuntimeManager) build(cfg DingTalkConfig) (*dingTalkRuntimeStat
 			AppSecret:        cfg.AppSecret,
 			Timeout:          cfg.Timeout,
 			ReceiverOverride: dingTalkReceiverOverride(cfg),
+			Recorder:         status,
 		})
 		if err != nil {
 			return nil, err
@@ -157,7 +164,7 @@ func (m *dingTalkRuntimeManager) build(cfg DingTalkConfig) (*dingTalkRuntimeStat
 	if err != nil {
 		return nil, err
 	}
-	return &dingTalkRuntimeState{config: cfg, notifier: notifier}, nil
+	return &dingTalkRuntimeState{config: cfg, notifier: notifier, status: status}, nil
 }
 
 func logDingTalkRuntime(cfg DingTalkConfig) {

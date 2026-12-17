@@ -300,7 +300,7 @@ getReq, err := storageSvc.PresignGet(ctx, key)
 
 ## Data Sync Counters
 
-To avoid unnecessary polling of large list endpoints, the backend maintains a monotonically increasing integer counter in Redis (`clinic:sync:<group>`) for each of the **10** data groups defined in `internal/changes/sync_service.go`:
+To avoid unnecessary polling of large list endpoints, the backend maintains a monotonically increasing integer counter in Redis (`clinic:sync:<group>`) for each of the **11** data groups defined in `internal/changes/sync_service.go`:
 
 | Group | Redis Key | Incremented When |
 | --- | --- | --- |
@@ -314,10 +314,11 @@ To avoid unnecessary polling of large list endpoints, the backend maintains a mo
 | `journal` | `clinic:sync:journal` | Business journal events are recorded (record actions, campus writes, configuration updates, service-date reminder events, or DingTalk notification events). |
 | `model` | `clinic:sync:model` | LLM models or consumer policies (`/api/admin/llm`) are modified, or a periodic LLM model health-check round completes. |
 | `infra` | `clinic:sync:infra` | A periodic background infrastructure probe round (`infraMonitor.Probe`) completes. |
+| `dingtalk` | `clinic:sync:dingtalk` | A DingTalk token acquisition or message delivery attempt is recorded, or the active DingTalk configuration changes. |
 
 In addition, when PostgreSQL recovers from SQLite fallback, the backend bumps every group in the snapshot so connected clients refresh any state that was replayed during recovery.
 
-Clients fetch all 10 counters from `GET /api/sync` (or its historical alias `GET /api/admin/sync`) and read the recommended polling interval (`SYNC_POLL_INTERVAL`, default `10s`) from `GET /api/sync/config` (or `GET /api/admin/sync/config`). Counter updates are best-effort: if Redis fails during a bump, the error is logged without failing the underlying HTTP mutation.
+Clients fetch all 11 counters from `GET /api/sync` (or its historical alias `GET /api/admin/sync`) and read the recommended polling interval (`SYNC_POLL_INTERVAL`, default `10s`) from `GET /api/sync/config` (or `GET /api/admin/sync/config`). Counter updates are best-effort: if Redis fails during a bump, the error is logged without failing the underlying HTTP mutation.
 
 ---
 

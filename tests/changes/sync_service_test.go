@@ -47,6 +47,7 @@ var testSyncGroups = []changes.SyncGroup{
 	changes.SyncGroupJournal,
 	changes.SyncGroupModel,
 	changes.SyncGroupInfra,
+	changes.SyncGroupDingTalk,
 }
 
 func TestSyncService_Snapshot_DefaultsToZero(t *testing.T) {

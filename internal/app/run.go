@@ -165,6 +165,7 @@ func Run() {
 	syncSvc := changes.NewSyncService(changes.NewRedisStore(redisClient))
 	journalSvc.SetSyncService(syncSvc)
 	llmSvc.SetSyncService(syncSvc)
+	dingtalkRuntime.SetSyncService(syncSvc)
 	syncH := changes.NewSyncHandler(syncSvc, runtimeSettings.SyncPollInterval)
 	syncH.SetIntervalGetter(func() time.Duration { return configSvc.Current().SyncPollInterval })
 
