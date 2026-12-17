@@ -360,14 +360,29 @@ func (c *DingTalkClient) accessToken(ctx context.Context) (string, error) {
 		return c.token, nil
 	}
 
+	if err := c.refreshAccessTokenLocked(ctx); err != nil {
+		return "", err
+	}
+	return c.token, nil
+}
+
+// AcquireToken forces a fresh access-token request and replaces the cached
+// token used by later sends. On failure the previous cached token is retained.
+func (c *DingTalkClient) AcquireToken(ctx context.Context) error {
+	c.tokenMu.Lock()
+	defer c.tokenMu.Unlock()
+	return c.refreshAccessTokenLocked(ctx)
+}
+
+func (c *DingTalkClient) refreshAccessTokenLocked(ctx context.Context) error {
 	token, refreshAt, err := c.fetchAccessToken(ctx)
 	c.recordTokenAttempt(err)
 	if err != nil {
-		return "", err
+		return err
 	}
 	c.token = token
 	c.refreshAt = refreshAt
-	return c.token, nil
+	return nil
 }
 
 func (c *DingTalkClient) fetchAccessToken(ctx context.Context) (string, time.Time, error) {

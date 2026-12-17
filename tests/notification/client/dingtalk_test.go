@@ -702,3 +702,116 @@ func TestDingTalkClientRecordsDeliveryFailure(t *testing.T) {
 		t.Fatalf("message attempts = %+v, want one delivery failure", messages)
 	}
 }
+
+func TestDingTalkClientAcquireTokenReplacesCachedToken(t *testing.T) {
+	var tokenCalls atomic.Int32
+	var mu sync.Mutex
+	var sendTokens []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/prod-api/auth/open/platform/getToken":
+			n := tokenCalls.Add(1)
+			fmt.Fprintf(w, `{"code":200,"data":{"access_token":"token-%d","expires_in":10}}`, n)
+		case "/prod-api/msg-center/api/send/msg":
+			mu.Lock()
+			sendTokens = append(sendTokens, r.Header.Get("open-access-token"))
+			mu.Unlock()
+			fmt.Fprint(w, `{"code":200,"data":{"msgId":"message-1"}}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	recorder := &fakeAttemptRecorder{}
+	cfg := validDingTalkConfig(server.URL)
+	cfg.Recorder = recorder
+	client, err := notificationclient.NewDingTalkClient(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := notificationclient.SendRequest{Receivers: "2026001", Title: "提醒", Content: "审核工单"}
+
+	if err := client.AcquireToken(context.Background()); err != nil {
+		t.Fatalf("AcquireToken() error = %v", err)
+	}
+	if _, err := client.Send(context.Background(), request); err != nil {
+		t.Fatalf("Send() after first acquire error = %v", err)
+	}
+	if err := client.AcquireToken(context.Background()); err != nil {
+		t.Fatalf("second AcquireToken() error = %v", err)
+	}
+	if _, err := client.Send(context.Background(), request); err != nil {
+		t.Fatalf("Send() after second acquire error = %v", err)
+	}
+
+	mu.Lock()
+	gotTokens := append([]string(nil), sendTokens...)
+	mu.Unlock()
+	if len(gotTokens) != 2 || gotTokens[0] != "token-1" || gotTokens[1] != "token-2" {
+		t.Fatalf("send tokens = %v, want [token-1 token-2]", gotTokens)
+	}
+	if tokenCalls.Load() != 2 {
+		t.Fatalf("token calls = %d, want 2", tokenCalls.Load())
+	}
+	tokens, _ := recorder.attempts()
+	if len(tokens) != 2 || tokens[0].err != nil || tokens[1].err != nil {
+		t.Fatalf("token attempts = %+v, want two successes", tokens)
+	}
+}
+
+func TestDingTalkClientAcquireTokenFailureRetainsCachedToken(t *testing.T) {
+	var tokenCalls atomic.Int32
+	var mu sync.Mutex
+	var sendTokens []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/prod-api/auth/open/platform/getToken":
+			if tokenCalls.Add(1) == 1 {
+				fmt.Fprint(w, `{"code":200,"data":{"access_token":"token-1","expires_in":10}}`)
+				return
+			}
+			fmt.Fprint(w, `{"code":500,"msg":"invalid credentials"}`)
+		case "/prod-api/msg-center/api/send/msg":
+			mu.Lock()
+			sendTokens = append(sendTokens, r.Header.Get("open-access-token"))
+			mu.Unlock()
+			fmt.Fprint(w, `{"code":200,"data":{"msgId":"message-1"}}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	recorder := &fakeAttemptRecorder{}
+	cfg := validDingTalkConfig(server.URL)
+	cfg.Recorder = recorder
+	client, err := notificationclient.NewDingTalkClient(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := notificationclient.SendRequest{Receivers: "2026001", Title: "提醒", Content: "审核工单"}
+
+	if err := client.AcquireToken(context.Background()); err != nil {
+		t.Fatalf("initial AcquireToken() error = %v", err)
+	}
+	if err := client.AcquireToken(context.Background()); err == nil || !strings.Contains(err.Error(), "invalid credentials") {
+		t.Fatalf("failed AcquireToken() error = %v, want credential failure", err)
+	}
+	if _, err := client.Send(context.Background(), request); err != nil {
+		t.Fatalf("Send() after failed acquire error = %v", err)
+	}
+
+	mu.Lock()
+	gotTokens := append([]string(nil), sendTokens...)
+	mu.Unlock()
+	if len(gotTokens) != 1 || gotTokens[0] != "token-1" {
+		t.Fatalf("send tokens = %v, want cached token-1", gotTokens)
+	}
+	tokens, _ := recorder.attempts()
+	if len(tokens) != 2 || tokens[0].err != nil || tokens[1].err == nil {
+		t.Fatalf("token attempts = %+v, want success then failure", tokens)
+	}
+}
