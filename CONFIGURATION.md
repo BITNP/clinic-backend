@@ -212,12 +212,12 @@ Setting `CLINIC_DB_BACKUP_PATH` (with `CLINIC_DB_DRIVER=postgres`) activates the
   - Only **one backend writer instance** is supported. All SQL transactions are serialized to preserve replay order; direct manual SQL edits or running `cmd/benchseed` against PostgreSQL bypass the replication journal.
   - During normal operation (`active=postgres`), every mutation is captured as concrete row changes with explicit primary keys and flushed to the SQLite journal (`_journal_mode=WAL`, `_synchronous=FULL`) *before* PostgreSQL commits.
   - If a PostgreSQL connection failure occurs (ordinary SQL constraint or validation errors do not trigger failover), the coordinator catches SQLite up with any unapplied journal batches and switches traffic to `sqlite`. While on `sqlite`, application changes and their pending journal batches commit atomically in SQLite.
-  - When PostgreSQL becomes reachable again, the background worker replays pending batches to PostgreSQL using idempotent replay IDs, drains the tail under the coordinator lock, switches active traffic back to `postgres`, reloads `ConfigService` runtime settings from the database, and bumps all 10 Redis sync counters.
+  - When PostgreSQL becomes reachable again, the background worker replays pending batches to PostgreSQL using idempotent replay IDs, drains the tail under the coordinator lock, switches active traffic back to `postgres`, reloads `ConfigService` runtime settings from the database, and bumps all 11 Redis sync counters.
   - Note: If a process crashes after preparing a durable journal batch but before PostgreSQL acknowledges the commit, recovery will complete that transaction even if the original HTTP caller saw an error. External side effects (HTTP responses, S3 uploads, outbound messages) are not replayed by the database journal.
 
 ### Redis
 
-Redis is a mandatory startup dependency used for the 10 data sync counters (`clinic:sync:<group>`) and the revertible staff action store (`RECORD_ACTION_WINDOW`).
+Redis is a mandatory startup dependency used for the 11 data sync counters (`clinic:sync:<group>`) and the revertible staff action store (`RECORD_ACTION_WINDOW`).
 
 | Variable | Code Default | `.env.example` / Compose Default | Description |
 | --- | --- | --- | --- |
