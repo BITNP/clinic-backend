@@ -177,6 +177,7 @@ func TestDingTalkClientSendAndStatus(t *testing.T) {
 }
 
 func TestDingTalkClientSendAndCheckStatus(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name       string
 		statusData string
@@ -230,6 +231,11 @@ func TestDingTalkClientSendAndCheckStatus(t *testing.T) {
 			wantErr: "unauthorized 1",
 		},
 		{
+			name:       "still processing after delay",
+			statusData: `{"msgId":"message-1","detail":[{"platform":"dingTalk","status":"consume"}]}`,
+			wantErr:    `status "consume"`,
+		},
+		{
 			name: "consume with explicit delivery failure",
 			statusData: `{"msgId":"message-1","detail":[{
 				"platform":"dingTalk","status":"consume","sendFailedCount":1
@@ -245,16 +251,28 @@ func TestDingTalkClientSendAndCheckStatus(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			var checks atomic.Int32
+			var submitted atomic.Pointer[time.Time]
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				switch r.URL.Path {
 				case "/prod-api/auth/open/platform/getToken":
 					fmt.Fprint(w, `{"code":200,"data":{"access_token":"token-1","expires_in":10}}`)
 				case "/prod-api/msg-center/api/send/msg":
+					now := time.Now()
+					if !submitted.CompareAndSwap(nil, &now) {
+						t.Error("message submitted more than once")
+					}
 					fmt.Fprint(w, `{"code":200,"data":{"msgId":"message-1"}}`)
 				case "/prod-api/msg-center/api/get/result":
 					checks.Add(1)
+					if sent := submitted.Load(); sent == nil || time.Since(*sent) < 5*time.Second {
+						t.Error("status requested before five seconds elapsed after submission")
+					}
+					if r.URL.Query().Get("msgId") != "message-1" {
+						t.Errorf("unexpected status query: %s", r.URL.RawQuery)
+					}
 					fmt.Fprintf(w, `{"code":200,"data":%s}`, tt.statusData)
 				default:
 					http.NotFound(w, r)
@@ -290,149 +308,31 @@ func TestDingTalkClientSendAndCheckStatus(t *testing.T) {
 	}
 }
 
-func TestDingTalkClientSendAndCheckStatusPollsQueuedDelivery(t *testing.T) {
-	var sendCalls, statusCalls atomic.Int32
+func TestDingTalkClientSkipsStatusOnDeadline(t *testing.T) {
+	t.Parallel()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		switch r.URL.Path {
-		case "/prod-api/auth/open/platform/getToken":
-			fmt.Fprint(w, `{"code":200,"data":{"access_token":"token-1","expires_in":10}}`)
-		case "/prod-api/msg-center/api/send/msg":
-			sendCalls.Add(1)
-			fmt.Fprint(w, `{"code":200,"data":{"msgId":"message-1"}}`)
-		case "/prod-api/msg-center/api/get/result":
-			if r.URL.Query().Get("msgId") != "message-1" {
-				t.Errorf("unexpected status query: %s", r.URL.RawQuery)
-			}
-			switch statusCalls.Add(1) {
-			case 1:
-				fmt.Fprint(w, `{
-					"code":200,
-					"data":{
-						"msgId":"message-1",
-						"status":"send_mq",
-						"statusMsg":"发送到MQ",
-						"detail":[{
-							"platform":"dingTalk",
-							"status":"send_mq",
-							"statusMsg":"发送到MQ",
-							"errorMsg":"",
-							"sendSuccessCount":0,
-							"sendFailedCount":0,
-							"unauthorizedCount":0
-						}]
-					}
-				}`)
-				return
-			case 2:
-				fmt.Fprint(w, `{"code":200,"data":{"msgId":"message-1","status":"send_mq","detail":[{
-					"platform":"dingTalk","status":"consume","statusMsg":"已消费","errorMsg":"",
-					"sendSuccessCount":0,"sendFailedCount":0,"unauthorizedCount":0
-				}]}}`)
-				return
-			}
-			fmt.Fprint(w, `{
-				"code":200,
-				"data":{
-					"msgId":"message-1",
-					"status":"send_mq",
-					"statusMsg":"发送到MQ",
-					"detail":[{
-						"platform":"dingTalk",
-						"status":"send_success",
-						"statusMsg":"发送成功",
-						"errorMsg":"",
-						"sendSuccessCount":1,
-						"sendFailedCount":0,
-						"unauthorizedCount":0
-					}]
-				}
-			}`)
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer server.Close()
-
-	client, err := notificationclient.NewDingTalkClient(validDingTalkConfig(server.URL))
-	if err != nil {
-		t.Fatal(err)
-	}
-	sent, status, err := client.SendAndCheckStatus(context.Background(), notificationclient.SendRequest{
-		Receivers: "2026001",
-		Title:     "提醒",
-		Content:   "审核工单",
-	})
-	if err != nil {
-		t.Fatalf("SendAndCheckStatus() error = %v", err)
-	}
-	if sent.MsgID != "message-1" || status.MsgID != "message-1" || len(status.Detail) != 1 {
-		t.Fatalf("sent = %+v, status = %+v", sent, status)
-	}
-	if status.Detail[0].Status != "send_success" || status.Detail[0].SendSuccessCount != 1 {
-		t.Fatalf("status detail = %+v, want send_success", status.Detail[0])
-	}
-	if got := sendCalls.Load(); got != 1 {
-		t.Fatalf("send calls = %d, want 1", got)
-	}
-	if got := statusCalls.Load(); got != 3 {
-		t.Fatalf("status calls = %d, want 3", got)
-	}
-}
-
-func TestDingTalkClientSendAndCheckStatusReportsPendingTimeout(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/prod-api/auth/open/platform/getToken":
 			fmt.Fprint(w, `{"code":200,"data":{"access_token":"token-1","expires_in":10}}`)
 		case "/prod-api/msg-center/api/send/msg":
 			fmt.Fprint(w, `{"code":200,"data":{"msgId":"message-1"}}`)
-		case "/prod-api/msg-center/api/get/result":
-			fmt.Fprint(w, `{
-				"code":200,
-				"data":{
-					"msgId":"message-1",
-					"status":"send_mq",
-					"statusMsg":"发送到MQ",
-					"detail":[{
-						"platform":"dingTalk",
-						"status":"send_mq",
-						"statusMsg":"发送到MQ",
-						"errorMsg":"",
-						"sendSuccessCount":0,
-						"sendFailedCount":0,
-						"unauthorizedCount":0
-					}]
-				}
-			}`)
 		default:
+			t.Errorf("unexpected request: %s", r.URL.Path)
 			http.NotFound(w, r)
 		}
 	}))
 	defer server.Close()
-
 	client, err := notificationclient.NewDingTalkClient(validDingTalkConfig(server.URL))
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	_, _, err = client.SendAndCheckStatus(ctx, notificationclient.SendRequest{
-		Receivers: "2026001",
-		Title:     "提醒",
-		Content:   "审核工单",
+	sent, _, err := client.SendAndCheckStatus(ctx, notificationclient.SendRequest{
+		Receivers: "2026001", Title: "提醒", Content: "审核工单",
 	})
-	if err == nil {
-		t.Fatal("SendAndCheckStatus() error = nil, want pending timeout")
-	}
-	for _, want := range []string{"send_mq", "发送到MQ", "delivery still pending"} {
-		if !strings.Contains(err.Error(), want) {
-			t.Fatalf("error = %q, want containing %q", err, want)
-		}
-	}
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("error = %v, want wrapping context deadline exceeded", err)
+	if sent.MsgID != "message-1" || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("sent = %+v, err = %v, want accepted message and deadline exceeded", sent, err)
 	}
 }
 
@@ -737,6 +637,7 @@ func (r *fakeAttemptRecorder) attempts() (tokens, messages []recordedAttempt) {
 }
 
 func TestDingTalkClientRecordsSuccessfulAttemptsAndSkipsCachedToken(t *testing.T) {
+	t.Parallel()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
@@ -821,6 +722,7 @@ func TestDingTalkClientRecordsTokenFailureOnMessageAttempt(t *testing.T) {
 }
 
 func TestDingTalkClientRecordsDeliveryFailure(t *testing.T) {
+	t.Parallel()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {

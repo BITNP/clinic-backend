@@ -328,7 +328,7 @@ Customer ticket notifications and pre-shift arrival reminders use `internal/noti
 
 1. **Token Lifecycle (`GET /prod-api/auth/open/platform/getToken`)**: Sends `{"appKey": ..., "appSecret": ...}`, caches the returned `access_token`, and proactively refreshes it on the first operation at or after 80% of `expires_in` (which the V2 API reports in **minutes**).
 2. **Message Submission (`POST /prod-api/msg-center/api/send/msg`)**: Authenticates with `open-access-token` and `msg-center-app-code` headers and submits the rendered text message to the customer's DingTalk ID (`record.user`, or `DINGTALK_REDIRECT_RECEIVER` when `DINGTALK_REDIRECT_ENABLED=true`).
-3. **Delivery Verification (`GET /prod-api/msg-center/api/get/result?msgId=...`)**: Polls the same message ID for up to 5 seconds while the `dingTalk` detail is pending, including `send_mq` (queued) and `consume` (picked up by the queue consumer without a reported error or failure). Delivery requires `send_success` with `sendSuccessCount >= 1`, `sendFailedCount == 0`, and `unauthorizedCount == 0`.
+3. **Delivery Verification (`GET /prod-api/msg-center/api/get/result?msgId=...`)**: Waits 5 seconds after the message center accepts the message, then checks its ID once without polling. Delivery requires the `dingTalk` detail to report `send_success` with `sendSuccessCount >= 1`, `sendFailedCount == 0`, and `unauthorizedCount == 0`.
 4. **Persistence and Retries**: Status notifications are persisted in `clinic_record_dingtalk_notification` and pre-shift reminders in `clinic_record_dingtalk_reminder`. Both survive restarts and retry transient delivery failures with backoff without rolling back the underlying ticket state transition.
 
 #### Supported DingTalk Template Placeholders
