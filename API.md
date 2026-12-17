@@ -280,6 +280,56 @@ curl "$BASE/internal/infrastructure" \
   -H "Authorization: Bearer $CLINIC_MONITOR_TOKEN"
 ```
 
+### `GET /api/admin/dingtalk/status`
+
+**Description:** Read-only DingTalk message delivery status. Requires an
+authenticated admin or superadmin; staff access is forbidden. Returns the
+outcome of the last actual access-token acquisition (cache hits do not update
+it) and the last message delivery attempt, which succeeds only after the
+message center verifies per-platform delivery. Reading the endpoint never
+acquires a token, sends a message, or bumps the `dingtalk` sync counter. The
+status is runtime state: both attempts reset to `unknown` when the backend
+restarts or the active DingTalk configuration changes. Tokens and credentials
+are never returned.
+
+**Request body / parameters:** None.
+
+**Response `200 OK`**
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `enabled` | boolean | Whether DingTalk message delivery is enabled in the active runtime configuration. |
+| `token`, `message` | object | Last recorded token acquisition and message delivery attempt. |
+| `<attempt>.status` | string | `unknown`, `success`, or `failed`. `unknown` before the first attempt in this runtime state. |
+| `<attempt>.attempted_at` | string or null | RFC 3339 time of the attempt in this process; `null` while `unknown`. |
+| `<attempt>.error` | string | Truncated failure summary when `status` is `failed`, omitted otherwise. |
+
+```json
+{
+  "enabled": true,
+  "token": {
+    "status": "success",
+    "attempted_at": "2026-12-17T10:00:00Z"
+  },
+  "message": {
+    "status": "failed",
+    "attempted_at": "2026-12-17T10:00:01Z",
+    "error": "send dingtalk message: dingtalk message center: HTTP 500: internal error"
+  }
+}
+```
+
+**Error responses:** `401 Unauthorized` for missing/invalid login; `403 Forbidden`
+for insufficient role; `500 Internal Server Error` if session/staff lookup
+fails; `503 Service Unavailable` if the status collector is not configured.
+Responses include `Cache-Control: no-store`.
+
+**curl**
+
+```bash
+curl "$BASE/api/admin/dingtalk/status" -b cookies.txt
+```
+
 ### `GET /login`
 
 **Description:** Starts or completes CAS login. Without a `ticket` it redirects
@@ -2781,14 +2831,16 @@ changes. Counters are best-effort: a Redis failure is logged and never fails the
 underlying write.
 
 Groups: `record`, `room`, `work_schedule`, `service_date`, `staff`,
-`announcement`, `config`, `journal`, `model`, `infra`. Successful record and
+`announcement`, `config`, `journal`, `model`, `infra`, `dingtalk`. Successful record and
 configuration writes bump `journal` alongside their domain group. Background
 reminder journal writes bump `journal` directly. `model` bumps on model
 create/update/delete, policy changes, and every completed health check: each
 check advances the stored `last_checked_at` even when the verdict does not
 change. `infra` bumps after every completed backend probe round, including when
-only `checked_at` moved. Reads and failed writes do not bump counters. The
-counter contains no settings or journal values.
+only `checked_at` moved. `dingtalk` bumps after each recorded DingTalk token
+acquisition or message delivery attempt, including failed attempts, and when
+the active DingTalk configuration changes. Reads and failed writes do not bump
+other counters. The counter contains no settings or journal values.
 
 ### `GET /api/admin/sync`
 
@@ -2808,7 +2860,8 @@ the admin-prefixed path is retained for compatibility.
   "config": 1,
   "journal": 18,
   "model": 6,
-  "infra": 12
+  "infra": 12,
+  "dingtalk": 4
 }
 ```
 

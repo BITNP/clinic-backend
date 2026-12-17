@@ -356,6 +356,7 @@ func Run() {
 		RedisClient:    redisClient,
 		DatabaseHealth: db.healthCheck(),
 		Infrastructure: infraMon.Snapshot,
+		DingTalkStatus: dingtalkRuntime.Status,
 		MonitorToken:   os.Getenv("CLINIC_MONITOR_TOKEN"),
 		PhotoH:         photoH,
 		MultimeterH:    multimeterH,

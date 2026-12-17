@@ -46,6 +46,7 @@ type RouterConfig struct {
 	RedisClient    *redis.Client
 	DatabaseHealth DatabaseHealthCheck
 	Infrastructure func() (InfrastructureStatus, bool)
+	DingTalkStatus func() DingTalkStatus
 	MonitorToken   string
 }
 
@@ -77,6 +78,7 @@ func NewRouter(cfg RouterConfig) *gin.Engine {
 		redisClient:    cfg.RedisClient,
 		databaseHealth: cfg.DatabaseHealth,
 		infrastructure: cfg.Infrastructure,
+		dingTalkStatus: cfg.DingTalkStatus,
 		monitorToken:   cfg.MonitorToken,
 	}.router()
 }
@@ -107,6 +109,7 @@ type routeHandlers struct {
 	redisClient    *redis.Client
 	databaseHealth DatabaseHealthCheck
 	infrastructure func() (InfrastructureStatus, bool)
+	dingTalkStatus func() DingTalkStatus
 	monitorToken   string
 }
 
@@ -118,6 +121,7 @@ func (h routeHandlers) router() *gin.Engine {
 	r.GET("/healthz", redisHealthHandler(h.redisClient, h.databaseHealth))
 	r.GET("/api/admin/infrastructure", h.adminAuth, authhandler.RequireAdmin, infrastructureHandler(h.infrastructure))
 	r.GET("/internal/infrastructure", monitorAuthentication(h.monitorToken), infrastructureHandler(h.infrastructure))
+	r.GET("/api/admin/dingtalk/status", h.adminAuth, authhandler.RequireAdmin, dingTalkStatusHandler(h.dingTalkStatus))
 
 	// ── Multimeter downloads ──────────────────────────────────────────────
 	r.GET("/api/downloads/stress-test-helper/download", h.multimeterH.Download)
