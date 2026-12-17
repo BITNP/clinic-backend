@@ -26,12 +26,30 @@ func enabledDingTalkRuntimeSettings() configservice.RuntimeSettings {
 }
 
 func captureDingTalkRecorder(manager *dingTalkRuntimeManager) func() notificationclient.AttemptRecorder {
+	return captureDingTalkSender(manager, &fakeDingTalkStatusSender{})
+}
+
+func captureDingTalkSender(
+	manager *dingTalkRuntimeManager,
+	sender recordservice.DingTalkStatusSender,
+) func() notificationclient.AttemptRecorder {
 	var recorder notificationclient.AttemptRecorder
 	manager.senderFactory = func(cfg notificationclient.Config) (recordservice.DingTalkStatusSender, error) {
 		recorder = cfg.Recorder
-		return &fakeDingTalkStatusSender{}, nil
+		return sender, nil
 	}
 	return func() notificationclient.AttemptRecorder { return recorder }
+}
+
+type fakeDingTalkTokenSender struct {
+	fakeDingTalkStatusSender
+	err   error
+	calls int
+}
+
+func (f *fakeDingTalkTokenSender) AcquireToken(context.Context) error {
+	f.calls++
+	return f.err
 }
 
 func TestDingTalkRuntimeManagerRecordsStatusAndResetsOnConfigChange(t *testing.T) {
@@ -151,6 +169,47 @@ func TestDingTalkRuntimeManagerBumpsSyncOnAttemptsAndActivation(t *testing.T) {
 	manager.Activate(changed)
 	if got := dingTalkCounter(t, syncSvc); got != 3 {
 		t.Fatalf("dingtalk counter after config activation = %d, want 3", got)
+	}
+}
+
+func TestDingTalkRuntimeManagerAcquireToken(t *testing.T) {
+	disabled := newDingTalkRuntimeManager(time.UTC)
+	if err := disabled.Initialize(dingTalkRuntimeSettings()); err != nil {
+		t.Fatalf("Initialize(disabled) error = %v", err)
+	}
+	if err := disabled.AcquireToken(context.Background()); !errors.Is(err, errDingTalkTokenAcquireDisabled) {
+		t.Fatalf("disabled AcquireToken() error = %v, want disabled error", err)
+	}
+
+	unavailable := newDingTalkRuntimeManager(time.UTC)
+	captureDingTalkRecorder(unavailable)
+	enabled := enabledDingTalkRuntimeSettings()
+	if err := unavailable.Initialize(enabled); err != nil {
+		t.Fatalf("Initialize(unavailable) error = %v", err)
+	}
+	if err := unavailable.AcquireToken(context.Background()); !errors.Is(err, errDingTalkTokenAcquireUnavailable) {
+		t.Fatalf("unavailable AcquireToken() error = %v, want unavailable error", err)
+	}
+
+	sender := &fakeDingTalkTokenSender{}
+	manager := newDingTalkRuntimeManager(time.UTC)
+	captureDingTalkSender(manager, sender)
+	if err := manager.Initialize(enabled); err != nil {
+		t.Fatalf("Initialize(enabled) error = %v", err)
+	}
+	if err := manager.AcquireToken(context.Background()); err != nil {
+		t.Fatalf("AcquireToken() error = %v", err)
+	}
+	if sender.calls != 1 {
+		t.Fatalf("token acquire calls = %d, want 1", sender.calls)
+	}
+
+	sender.err = errors.New("token failed")
+	if err := manager.AcquireToken(context.Background()); err == nil || err.Error() != "token failed" {
+		t.Fatalf("failed AcquireToken() error = %v, want token failed", err)
+	}
+	if sender.calls != 2 {
+		t.Fatalf("token acquire calls = %d, want 2", sender.calls)
 	}
 }
 

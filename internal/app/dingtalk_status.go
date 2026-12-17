@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"log"
 	"net/http"
 	"strings"
@@ -20,6 +21,11 @@ const (
 
 	// dingTalkStatusErrorMaxChars bounds the error kept for the admin page.
 	dingTalkStatusErrorMaxChars = 512
+)
+
+var (
+	errDingTalkTokenAcquireDisabled    = errors.New("dingtalk message delivery is disabled")
+	errDingTalkTokenAcquireUnavailable = errors.New("dingtalk token acquisition is unavailable")
 )
 
 // DingTalkAttempt is the outcome of the last recorded token or message attempt.
@@ -120,6 +126,19 @@ func (m *dingTalkRuntimeManager) SetSyncService(syncSvc *changes.SyncService) {
 	m.syncSvc = syncSvc
 }
 
+// AcquireToken forces the active client to acquire a fresh access token and
+// replace the cached token used by later sends.
+func (m *dingTalkRuntimeManager) AcquireToken(ctx context.Context) error {
+	state := m.active.Load()
+	if state == nil || !state.config.Enabled {
+		return errDingTalkTokenAcquireDisabled
+	}
+	if state.tokenAcquirer == nil {
+		return errDingTalkTokenAcquireUnavailable
+	}
+	return state.tokenAcquirer.AcquireToken(ctx)
+}
+
 func (m *dingTalkRuntimeManager) bumpSync() {
 	m.mu.Lock()
 	syncSvc := m.syncSvc
@@ -142,6 +161,32 @@ func dingTalkStatusHandler(snapshot func() DingTalkStatus) gin.HandlerFunc {
 		if snapshot == nil {
 			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "dingtalk status not configured"})
 			return
+		}
+		c.JSON(http.StatusOK, snapshot())
+	}
+}
+
+// dingTalkTokenAcquireHandler forces a fresh token acquisition for the active
+// client. A failed acquisition is recorded in the returned status snapshot.
+func dingTalkTokenAcquireHandler(
+	acquire func(context.Context) error,
+	snapshot func() DingTalkStatus,
+) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		c.Header("Cache-Control", "no-store")
+		if acquire == nil || snapshot == nil {
+			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "dingtalk status not configured"})
+			return
+		}
+		if err := acquire(c.Request.Context()); err != nil {
+			if errors.Is(err, errDingTalkTokenAcquireDisabled) {
+				c.JSON(http.StatusConflict, gin.H{"error": "dingtalk message delivery is disabled"})
+				return
+			}
+			if errors.Is(err, errDingTalkTokenAcquireUnavailable) {
+				c.JSON(http.StatusServiceUnavailable, gin.H{"error": "dingtalk token acquisition is unavailable"})
+				return
+			}
 		}
 		c.JSON(http.StatusOK, snapshot())
 	}

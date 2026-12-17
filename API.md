@@ -330,6 +330,50 @@ Responses include `Cache-Control: no-store`.
 curl "$BASE/api/admin/dingtalk/status" -b cookies.txt
 ```
 
+### `POST /api/admin/dingtalk/status/token`
+
+**Description:** Forces a fresh DingTalk access-token acquisition for the active
+runtime configuration and replaces the cached token used by later message
+sends. Superadmin only; cookie-authenticated requests require the CSRF header.
+The attempt is recorded even when token acquisition fails, in which case the
+previous cached token is retained and the endpoint still returns `200` with the
+updated status snapshot (`token.status` is `failed`). The message status row is
+unchanged. The recorded attempt bumps the `dingtalk` sync counter.
+
+**Request body / parameters:** None.
+
+**Response `200 OK`:** Same fields as `GET /api/admin/dingtalk/status`. Inspect
+`token.status` and `token.error` to determine whether the forced acquisition
+succeeded.
+
+```json
+{
+  "enabled": true,
+  "token": {
+    "status": "failed",
+    "attempted_at": "2026-12-17T10:05:00Z",
+    "error": "get dingtalk access token: dingtalk message center: code 500: invalid credentials"
+  },
+  "message": {
+    "status": "success",
+    "attempted_at": "2026-12-17T10:00:01Z"
+  }
+}
+```
+
+**Error responses:** `401 Unauthorized` for missing/invalid login; `403 Forbidden`
+for insufficient role or missing CSRF token; `409 Conflict` when DingTalk message
+delivery is disabled; `500 Internal Server Error` if session/staff lookup fails;
+`503 Service Unavailable` if the status/action is not configured or the active
+client cannot acquire a token. Responses include `Cache-Control: no-store`.
+
+**curl**
+
+```bash
+curl -X POST "$BASE/api/admin/dingtalk/status/token" \
+  -b cookies.txt -H "X-CSRF-Token: $CSRF"
+```
+
 ### `GET /login`
 
 **Description:** Starts or completes CAS login. Without a `ticket` it redirects

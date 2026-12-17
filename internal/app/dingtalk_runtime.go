@@ -15,12 +15,17 @@ import (
 )
 
 type dingTalkRuntimeState struct {
-	config   DingTalkConfig
-	notifier *recordservice.DingTalkTicketNotifier
-	status   *dingTalkStatusTracker
+	config        DingTalkConfig
+	notifier      *recordservice.DingTalkTicketNotifier
+	status        *dingTalkStatusTracker
+	tokenAcquirer dingTalkTokenAcquirer
 }
 
 type dingTalkSenderFactory func(notificationclient.Config) (recordservice.DingTalkStatusSender, error)
+
+type dingTalkTokenAcquirer interface {
+	AcquireToken(ctx context.Context) error
+}
 
 type dingTalkRuntimeManager struct {
 	location      *time.Location
@@ -141,6 +146,7 @@ func (m *dingTalkRuntimeManager) NotifyReminder(
 func (m *dingTalkRuntimeManager) build(cfg DingTalkConfig) (*dingTalkRuntimeState, error) {
 	status := newDingTalkStatusTracker(m.bumpSync)
 	var sender recordservice.DingTalkStatusSender
+	var tokenAcquirer dingTalkTokenAcquirer
 	if cfg.Enabled {
 		var err error
 		sender, err = m.senderFactory(notificationclient.Config{
@@ -155,6 +161,7 @@ func (m *dingTalkRuntimeManager) build(cfg DingTalkConfig) (*dingTalkRuntimeStat
 		if err != nil {
 			return nil, err
 		}
+		tokenAcquirer, _ = sender.(dingTalkTokenAcquirer)
 	}
 	notifier, err := recordservice.NewDingTalkTicketNotifier(
 		sender,
@@ -164,7 +171,12 @@ func (m *dingTalkRuntimeManager) build(cfg DingTalkConfig) (*dingTalkRuntimeStat
 	if err != nil {
 		return nil, err
 	}
-	return &dingTalkRuntimeState{config: cfg, notifier: notifier, status: status}, nil
+	return &dingTalkRuntimeState{
+		config:        cfg,
+		notifier:      notifier,
+		status:        status,
+		tokenAcquirer: tokenAcquirer,
+	}, nil
 }
 
 func logDingTalkRuntime(cfg DingTalkConfig) {

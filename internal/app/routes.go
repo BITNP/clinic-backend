@@ -1,6 +1,8 @@
 package app
 
 import (
+	"context"
+
 	"clinic-backend/internal/announcement"
 	authhandler "clinic-backend/internal/auth/handler"
 	"clinic-backend/internal/changes"
@@ -21,96 +23,99 @@ import (
 // RouterConfig contains the handlers and shared dependencies used to build the
 // HTTP route tree.
 type RouterConfig struct {
-	AnnouncementH  *announcement.AnnouncementHandler
-	ServiceDateH   *schedulinghandler.ServiceDateHandler
-	CampusH        *roomhandler.CampusHandler
-	UserTicketBanH *recordhandler.UserTicketBanHandler
-	RoomH          *roomhandler.RoomHandler
-	ConfigH        *confighandler.ConfigHandler
-	LLMH           *llmhandler.Handler
-	JournalH       *journalhandler.Handler
-	StaffH         *staffhandler.StaffHandler
-	WorkScheduleH  *schedulinghandler.WorkScheduleHandler
-	AdminRecordH   *recordhandler.AdminRecordHandler
-	TicketH        *recordhandler.TicketHandler
-	PhotoH         *recordhandler.PhotoHandler
-	MultimeterH    *multimeter.Handler
-	LegacyH        *legacy.LegacyHandler
-	CASHandler     *authhandler.CASAuthHandler
-	UserH          *authhandler.UserHandler
-	SyncH          *changes.SyncHandler
-	AdminAuth      gin.HandlerFunc
-	OptionalAuth   gin.HandlerFunc
-	ClientAuth     gin.HandlerFunc
-	SyncSvc        *changes.SyncService
-	RedisClient    *redis.Client
-	DatabaseHealth DatabaseHealthCheck
-	Infrastructure func() (InfrastructureStatus, bool)
-	DingTalkStatus func() DingTalkStatus
-	MonitorToken   string
+	AnnouncementH        *announcement.AnnouncementHandler
+	ServiceDateH         *schedulinghandler.ServiceDateHandler
+	CampusH              *roomhandler.CampusHandler
+	UserTicketBanH       *recordhandler.UserTicketBanHandler
+	RoomH                *roomhandler.RoomHandler
+	ConfigH              *confighandler.ConfigHandler
+	LLMH                 *llmhandler.Handler
+	JournalH             *journalhandler.Handler
+	StaffH               *staffhandler.StaffHandler
+	WorkScheduleH        *schedulinghandler.WorkScheduleHandler
+	AdminRecordH         *recordhandler.AdminRecordHandler
+	TicketH              *recordhandler.TicketHandler
+	PhotoH               *recordhandler.PhotoHandler
+	MultimeterH          *multimeter.Handler
+	LegacyH              *legacy.LegacyHandler
+	CASHandler           *authhandler.CASAuthHandler
+	UserH                *authhandler.UserHandler
+	SyncH                *changes.SyncHandler
+	AdminAuth            gin.HandlerFunc
+	OptionalAuth         gin.HandlerFunc
+	ClientAuth           gin.HandlerFunc
+	SyncSvc              *changes.SyncService
+	RedisClient          *redis.Client
+	DatabaseHealth       DatabaseHealthCheck
+	Infrastructure       func() (InfrastructureStatus, bool)
+	DingTalkStatus       func() DingTalkStatus
+	DingTalkTokenAcquire func(context.Context) error
+	MonitorToken         string
 }
 
 // NewRouter builds the backend HTTP route tree from cfg.
 func NewRouter(cfg RouterConfig) *gin.Engine {
 	return routeHandlers{
-		announcementH:  cfg.AnnouncementH,
-		serviceDateH:   cfg.ServiceDateH,
-		campusH:        cfg.CampusH,
-		userTicketBanH: cfg.UserTicketBanH,
-		roomH:          cfg.RoomH,
-		configH:        cfg.ConfigH,
-		llmH:           cfg.LLMH,
-		journalH:       cfg.JournalH,
-		staffH:         cfg.StaffH,
-		workScheduleH:  cfg.WorkScheduleH,
-		adminRecordH:   cfg.AdminRecordH,
-		ticketH:        cfg.TicketH,
-		photoH:         cfg.PhotoH,
-		multimeterH:    cfg.MultimeterH,
-		legacyH:        cfg.LegacyH,
-		casHandler:     cfg.CASHandler,
-		userH:          cfg.UserH,
-		syncH:          cfg.SyncH,
-		adminAuth:      cfg.AdminAuth,
-		optionalAuth:   cfg.OptionalAuth,
-		clientAuth:     cfg.ClientAuth,
-		syncSvc:        cfg.SyncSvc,
-		redisClient:    cfg.RedisClient,
-		databaseHealth: cfg.DatabaseHealth,
-		infrastructure: cfg.Infrastructure,
-		dingTalkStatus: cfg.DingTalkStatus,
-		monitorToken:   cfg.MonitorToken,
+		announcementH:        cfg.AnnouncementH,
+		serviceDateH:         cfg.ServiceDateH,
+		campusH:              cfg.CampusH,
+		userTicketBanH:       cfg.UserTicketBanH,
+		roomH:                cfg.RoomH,
+		configH:              cfg.ConfigH,
+		llmH:                 cfg.LLMH,
+		journalH:             cfg.JournalH,
+		staffH:               cfg.StaffH,
+		workScheduleH:        cfg.WorkScheduleH,
+		adminRecordH:         cfg.AdminRecordH,
+		ticketH:              cfg.TicketH,
+		photoH:               cfg.PhotoH,
+		multimeterH:          cfg.MultimeterH,
+		legacyH:              cfg.LegacyH,
+		casHandler:           cfg.CASHandler,
+		userH:                cfg.UserH,
+		syncH:                cfg.SyncH,
+		adminAuth:            cfg.AdminAuth,
+		optionalAuth:         cfg.OptionalAuth,
+		clientAuth:           cfg.ClientAuth,
+		syncSvc:              cfg.SyncSvc,
+		redisClient:          cfg.RedisClient,
+		databaseHealth:       cfg.DatabaseHealth,
+		infrastructure:       cfg.Infrastructure,
+		dingTalkStatus:       cfg.DingTalkStatus,
+		dingTalkTokenAcquire: cfg.DingTalkTokenAcquire,
+		monitorToken:         cfg.MonitorToken,
 	}.router()
 }
 
 type routeHandlers struct {
-	announcementH  *announcement.AnnouncementHandler
-	serviceDateH   *schedulinghandler.ServiceDateHandler
-	campusH        *roomhandler.CampusHandler
-	userTicketBanH *recordhandler.UserTicketBanHandler
-	roomH          *roomhandler.RoomHandler
-	configH        *confighandler.ConfigHandler
-	llmH           *llmhandler.Handler
-	journalH       *journalhandler.Handler
-	staffH         *staffhandler.StaffHandler
-	workScheduleH  *schedulinghandler.WorkScheduleHandler
-	adminRecordH   *recordhandler.AdminRecordHandler
-	ticketH        *recordhandler.TicketHandler
-	photoH         *recordhandler.PhotoHandler
-	multimeterH    *multimeter.Handler
-	legacyH        *legacy.LegacyHandler
-	casHandler     *authhandler.CASAuthHandler
-	userH          *authhandler.UserHandler
-	syncH          *changes.SyncHandler
-	adminAuth      gin.HandlerFunc
-	optionalAuth   gin.HandlerFunc
-	clientAuth     gin.HandlerFunc
-	syncSvc        *changes.SyncService
-	redisClient    *redis.Client
-	databaseHealth DatabaseHealthCheck
-	infrastructure func() (InfrastructureStatus, bool)
-	dingTalkStatus func() DingTalkStatus
-	monitorToken   string
+	announcementH        *announcement.AnnouncementHandler
+	serviceDateH         *schedulinghandler.ServiceDateHandler
+	campusH              *roomhandler.CampusHandler
+	userTicketBanH       *recordhandler.UserTicketBanHandler
+	roomH                *roomhandler.RoomHandler
+	configH              *confighandler.ConfigHandler
+	llmH                 *llmhandler.Handler
+	journalH             *journalhandler.Handler
+	staffH               *staffhandler.StaffHandler
+	workScheduleH        *schedulinghandler.WorkScheduleHandler
+	adminRecordH         *recordhandler.AdminRecordHandler
+	ticketH              *recordhandler.TicketHandler
+	photoH               *recordhandler.PhotoHandler
+	multimeterH          *multimeter.Handler
+	legacyH              *legacy.LegacyHandler
+	casHandler           *authhandler.CASAuthHandler
+	userH                *authhandler.UserHandler
+	syncH                *changes.SyncHandler
+	adminAuth            gin.HandlerFunc
+	optionalAuth         gin.HandlerFunc
+	clientAuth           gin.HandlerFunc
+	syncSvc              *changes.SyncService
+	redisClient          *redis.Client
+	databaseHealth       DatabaseHealthCheck
+	infrastructure       func() (InfrastructureStatus, bool)
+	dingTalkStatus       func() DingTalkStatus
+	dingTalkTokenAcquire func(context.Context) error
+	monitorToken         string
 }
 
 func (h routeHandlers) router() *gin.Engine {
@@ -122,6 +127,12 @@ func (h routeHandlers) router() *gin.Engine {
 	r.GET("/api/admin/infrastructure", h.adminAuth, authhandler.RequireAdmin, infrastructureHandler(h.infrastructure))
 	r.GET("/internal/infrastructure", monitorAuthentication(h.monitorToken), infrastructureHandler(h.infrastructure))
 	r.GET("/api/admin/dingtalk/status", h.adminAuth, authhandler.RequireAdmin, dingTalkStatusHandler(h.dingTalkStatus))
+	r.POST(
+		"/api/admin/dingtalk/status/token",
+		h.adminAuth,
+		authhandler.RequireSuperAdmin,
+		dingTalkTokenAcquireHandler(h.dingTalkTokenAcquire, h.dingTalkStatus),
+	)
 
 	// ── Multimeter downloads ──────────────────────────────────────────────
 	r.GET("/api/downloads/stress-test-helper/download", h.multimeterH.Download)
