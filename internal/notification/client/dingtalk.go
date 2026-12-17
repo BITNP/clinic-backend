@@ -24,6 +24,13 @@ const (
 	maxResponseBytes = 1 << 20
 )
 
+// AttemptRecorder receives the outcome of token acquisition and message
+// sending attempts. Implementations must be safe for concurrent use.
+type AttemptRecorder interface {
+	RecordTokenAttempt(at time.Time, err error)
+	RecordMessageAttempt(at time.Time, err error)
+}
+
 // Config describes the message-center endpoint and credentials used for
 // DingTalk notifications.
 type Config struct {
@@ -35,6 +42,7 @@ type Config struct {
 	ReceiverOverride string
 	HTTPClient       *http.Client
 	Now              func() time.Time
+	Recorder         AttemptRecorder
 }
 
 // SendRequest describes a DingTalk message submitted through the message
@@ -111,6 +119,7 @@ type DingTalkClient struct {
 	receiver   string
 	httpClient *http.Client
 	now        func() time.Time
+	recorder   AttemptRecorder
 
 	tokenMu   sync.Mutex
 	token     string
@@ -171,11 +180,18 @@ func NewDingTalkClient(cfg Config) (*DingTalkClient, error) {
 		receiver:   receiverOverride,
 		httpClient: httpClient,
 		now:        now,
+		recorder:   cfg.Recorder,
 	}, nil
 }
 
 // Send submits one DingTalk text or link message and returns its message id.
 func (c *DingTalkClient) Send(ctx context.Context, input SendRequest) (SendResult, error) {
+	sent, err := c.send(ctx, input)
+	c.recordMessageAttempt(err)
+	return sent, err
+}
+
+func (c *DingTalkClient) send(ctx context.Context, input SendRequest) (SendResult, error) {
 	payload, err := c.sendPayload(input)
 	if err != nil {
 		return SendResult{}, err
@@ -200,7 +216,13 @@ func (c *DingTalkClient) Send(ctx context.Context, input SendRequest) (SendResul
 // center's per-platform delivery result. A queued send response alone is not
 // treated as successful delivery.
 func (c *DingTalkClient) SendAndCheckStatus(ctx context.Context, input SendRequest) (SendResult, MessageStatus, error) {
-	sent, err := c.Send(ctx, input)
+	sent, status, err := c.sendAndCheckStatus(ctx, input)
+	c.recordMessageAttempt(err)
+	return sent, status, err
+}
+
+func (c *DingTalkClient) sendAndCheckStatus(ctx context.Context, input SendRequest) (SendResult, MessageStatus, error) {
+	sent, err := c.send(ctx, input)
 	if err != nil {
 		return SendResult{}, MessageStatus{}, err
 	}
@@ -338,6 +360,17 @@ func (c *DingTalkClient) accessToken(ctx context.Context) (string, error) {
 		return c.token, nil
 	}
 
+	token, refreshAt, err := c.fetchAccessToken(ctx)
+	c.recordTokenAttempt(err)
+	if err != nil {
+		return "", err
+	}
+	c.token = token
+	c.refreshAt = refreshAt
+	return c.token, nil
+}
+
+func (c *DingTalkClient) fetchAccessToken(ctx context.Context) (string, time.Time, error) {
 	payload := struct {
 		AppKey    string `json:"appKey"`
 		AppSecret string `json:"appSecret"`
@@ -350,19 +383,29 @@ func (c *DingTalkClient) accessToken(ctx context.Context) (string, error) {
 		ExpiresIn   int    `json:"expires_in"`
 	}
 	if err := c.do(ctx, http.MethodGet, tokenPath, nil, "", payload, &result); err != nil {
-		return "", fmt.Errorf("get dingtalk access token: %w", err)
+		return "", time.Time{}, fmt.Errorf("get dingtalk access token: %w", err)
 	}
 	if result.AccessToken == "" {
-		return "", fmt.Errorf("get dingtalk access token: response missing access_token")
+		return "", time.Time{}, fmt.Errorf("get dingtalk access token: response missing access_token")
 	}
 	refreshAfter, err := tokenRefreshAfter(result.ExpiresIn)
 	if err != nil {
-		return "", fmt.Errorf("get dingtalk access token: %w", err)
+		return "", time.Time{}, fmt.Errorf("get dingtalk access token: %w", err)
 	}
 
-	c.token = result.AccessToken
-	c.refreshAt = c.now().Add(refreshAfter)
-	return c.token, nil
+	return result.AccessToken, c.now().Add(refreshAfter), nil
+}
+
+func (c *DingTalkClient) recordTokenAttempt(err error) {
+	if c.recorder != nil {
+		c.recorder.RecordTokenAttempt(c.now().UTC(), err)
+	}
+}
+
+func (c *DingTalkClient) recordMessageAttempt(err error) {
+	if c.recorder != nil {
+		c.recorder.RecordMessageAttempt(c.now().UTC(), err)
+	}
 }
 
 func (c *DingTalkClient) do(ctx context.Context, method, path string, query url.Values, token string, body, out any) error {

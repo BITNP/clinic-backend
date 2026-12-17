@@ -548,3 +548,157 @@ func TestDingTalkClientValidatesRequestBeforeNetwork(t *testing.T) {
 		})
 	}
 }
+
+type recordedAttempt struct {
+	at  time.Time
+	err error
+}
+
+type fakeAttemptRecorder struct {
+	mu      sync.Mutex
+	token   []recordedAttempt
+	message []recordedAttempt
+}
+
+func (r *fakeAttemptRecorder) RecordTokenAttempt(at time.Time, err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.token = append(r.token, recordedAttempt{at: at, err: err})
+}
+
+func (r *fakeAttemptRecorder) RecordMessageAttempt(at time.Time, err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.message = append(r.message, recordedAttempt{at: at, err: err})
+}
+
+func (r *fakeAttemptRecorder) attempts() (tokens, messages []recordedAttempt) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]recordedAttempt(nil), r.token...), append([]recordedAttempt(nil), r.message...)
+}
+
+func TestDingTalkClientRecordsSuccessfulAttemptsAndSkipsCachedToken(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/prod-api/auth/open/platform/getToken":
+			fmt.Fprint(w, `{"code":200,"data":{"access_token":"token-1","expires_in":10}}`)
+		case "/prod-api/msg-center/api/send/msg":
+			fmt.Fprint(w, `{"code":200,"data":{"msgId":"message-1"}}`)
+		case "/prod-api/msg-center/api/get/result":
+			fmt.Fprint(w, `{"code":200,"data":{"msgId":"message-1","status":"send_mq","detail":[{"platform":"dingTalk","status":"send_success","sendSuccessCount":1,"sendFailedCount":0,"unauthorizedCount":0}]}}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	recorder := &fakeAttemptRecorder{}
+	cfg := validDingTalkConfig(server.URL)
+	cfg.Recorder = recorder
+	client, err := notificationclient.NewDingTalkClient(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := notificationclient.SendRequest{Receivers: "2026001", Title: "提醒", Content: "审核工单"}
+
+	for range 2 {
+		if _, _, err := client.SendAndCheckStatus(context.Background(), request); err != nil {
+			t.Fatalf("SendAndCheckStatus() error = %v", err)
+		}
+	}
+	if _, err := client.Send(context.Background(), request); err != nil {
+		t.Fatalf("Send() error = %v", err)
+	}
+
+	tokens, messages := recorder.attempts()
+	if len(tokens) != 1 || tokens[0].err != nil || tokens[0].at.IsZero() {
+		t.Fatalf("token attempts = %+v, want one successful attempt with time", tokens)
+	}
+	if len(messages) != 3 {
+		t.Fatalf("message attempts = %+v, want 3", messages)
+	}
+	for i, attempt := range messages {
+		if attempt.err != nil || attempt.at.IsZero() {
+			t.Fatalf("message attempt %d = %+v, want success with time", i, attempt)
+		}
+	}
+}
+
+func TestDingTalkClientRecordsTokenFailureOnMessageAttempt(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path != "/prod-api/auth/open/platform/getToken" {
+			http.NotFound(w, r)
+			return
+		}
+		fmt.Fprint(w, `{"code":500,"msg":"invalid credentials"}`)
+	}))
+	defer server.Close()
+
+	recorder := &fakeAttemptRecorder{}
+	cfg := validDingTalkConfig(server.URL)
+	cfg.Recorder = recorder
+	client, err := notificationclient.NewDingTalkClient(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = client.SendAndCheckStatus(context.Background(), notificationclient.SendRequest{
+		Receivers: "2026001",
+		Title:     "提醒",
+		Content:   "审核工单",
+	})
+	if err == nil || !strings.Contains(err.Error(), "get dingtalk access token") {
+		t.Fatalf("error = %v, want token acquisition failure", err)
+	}
+
+	tokens, messages := recorder.attempts()
+	if len(tokens) != 1 || tokens[0].err == nil || !strings.Contains(tokens[0].err.Error(), "invalid credentials") {
+		t.Fatalf("token attempts = %+v, want one credential failure", tokens)
+	}
+	if len(messages) != 1 || messages[0].err == nil || !strings.Contains(messages[0].err.Error(), "invalid credentials") {
+		t.Fatalf("message attempts = %+v, want one failure", messages)
+	}
+}
+
+func TestDingTalkClientRecordsDeliveryFailure(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/prod-api/auth/open/platform/getToken":
+			fmt.Fprint(w, `{"code":200,"data":{"access_token":"token-1","expires_in":10}}`)
+		case "/prod-api/msg-center/api/send/msg":
+			fmt.Fprint(w, `{"code":200,"data":{"msgId":"message-1"}}`)
+		case "/prod-api/msg-center/api/get/result":
+			fmt.Fprint(w, `{"code":200,"data":{"msgId":"message-1","status":"send_mq","detail":[{"platform":"dingTalk","status":"send_failed","errorMsg":"receiver not found","sendSuccessCount":0,"sendFailedCount":1,"unauthorizedCount":0}]}}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	recorder := &fakeAttemptRecorder{}
+	cfg := validDingTalkConfig(server.URL)
+	cfg.Recorder = recorder
+	client, err := notificationclient.NewDingTalkClient(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = client.SendAndCheckStatus(context.Background(), notificationclient.SendRequest{
+		Receivers: "2026001",
+		Title:     "提醒",
+		Content:   "审核工单",
+	})
+	if err == nil || !strings.Contains(err.Error(), "send_failed") {
+		t.Fatalf("error = %v, want delivery failure", err)
+	}
+
+	tokens, messages := recorder.attempts()
+	if len(tokens) != 1 || tokens[0].err != nil {
+		t.Fatalf("token attempts = %+v, want one success", tokens)
+	}
+	if len(messages) != 1 || messages[0].err == nil || !strings.Contains(messages[0].err.Error(), "send_failed") {
+		t.Fatalf("message attempts = %+v, want one delivery failure", messages)
+	}
+}
