@@ -22,6 +22,9 @@ const (
 
 	dingTalkPlatform = "dingTalk"
 	maxResponseBytes = 1 << 20
+
+	dingTalkStatusPollInterval = 200 * time.Millisecond
+	dingTalkStatusPollTimeout  = 5 * time.Second
 )
 
 // AttemptRecorder receives the outcome of token acquisition and message
@@ -227,14 +230,46 @@ func (c *DingTalkClient) sendAndCheckStatus(ctx context.Context, input SendReque
 		return SendResult{}, MessageStatus{}, err
 	}
 
-	status, err := c.Status(ctx, sent.MsgID)
-	if err != nil {
-		return sent, MessageStatus{}, fmt.Errorf("check dingtalk message %s delivery: %w", sent.MsgID, err)
+	pollCtx, cancel := context.WithTimeout(ctx, dingTalkStatusPollTimeout)
+	defer cancel()
+
+	for {
+		status, err := c.Status(pollCtx, sent.MsgID)
+		if err != nil {
+			return sent, MessageStatus{}, fmt.Errorf("check dingtalk message %s delivery: %w", sent.MsgID, err)
+		}
+		if status.MsgID != sent.MsgID {
+			return sent, status, fmt.Errorf(
+				"check dingtalk message %s delivery: response msgId is %q",
+				sent.MsgID,
+				status.MsgID,
+			)
+		}
+		detail, err := findDingTalkDetail(status)
+		if err != nil {
+			return sent, status, fmt.Errorf("check dingtalk message %s delivery: %w", sent.MsgID, err)
+		}
+		if isDingTalkDetailPending(detail) {
+			if err := waitDingTalkStatusPoll(pollCtx); err != nil {
+				return sent, status, fmt.Errorf(
+					"check dingtalk message %s delivery: status %q, status message %q, error message %q, success %d, failed %d, unauthorized %d: delivery still pending: %w",
+					sent.MsgID,
+					detail.Status,
+					detail.StatusMsg,
+					detail.ErrorMsg,
+					detail.SendSuccessCount,
+					detail.SendFailedCount,
+					detail.UnauthorizedCount,
+					err,
+				)
+			}
+			continue
+		}
+		if err := checkDingTalkDetail(sent.MsgID, detail); err != nil {
+			return sent, status, err
+		}
+		return sent, status, nil
 	}
-	if err := checkDingTalkDelivery(sent.MsgID, status); err != nil {
-		return sent, status, err
-	}
-	return sent, status, nil
 }
 
 // Status returns the current state of a previously submitted message.
@@ -260,32 +295,52 @@ func (c *DingTalkClient) Status(ctx context.Context, msgID string) (MessageStatu
 	return result, nil
 }
 
-func checkDingTalkDelivery(msgID string, status MessageStatus) error {
-	if status.MsgID != msgID {
-		return fmt.Errorf("check dingtalk message %s delivery: response msgId is %q", msgID, status.MsgID)
-	}
+func findDingTalkDetail(status MessageStatus) (MessageDetail, error) {
 	for _, detail := range status.Detail {
-		if !strings.EqualFold(strings.TrimSpace(detail.Platform), dingTalkPlatform) {
-			continue
+		if strings.EqualFold(strings.TrimSpace(detail.Platform), dingTalkPlatform) {
+			return detail, nil
 		}
-		if strings.EqualFold(strings.TrimSpace(detail.Status), "send_success") &&
-			detail.SendSuccessCount > 0 &&
-			detail.SendFailedCount == 0 &&
-			detail.UnauthorizedCount == 0 {
-			return nil
-		}
-		return fmt.Errorf(
-			"check dingtalk message %s delivery: status %q, status message %q, error message %q, success %d, failed %d, unauthorized %d",
-			msgID,
-			detail.Status,
-			detail.StatusMsg,
-			detail.ErrorMsg,
-			detail.SendSuccessCount,
-			detail.SendFailedCount,
-			detail.UnauthorizedCount,
-		)
 	}
-	return fmt.Errorf("check dingtalk message %s delivery: response missing dingTalk detail", msgID)
+	return MessageDetail{}, fmt.Errorf("response missing dingTalk detail")
+}
+
+func isDingTalkDetailPending(detail MessageDetail) bool {
+	switch strings.ToLower(strings.TrimSpace(detail.Status)) {
+	case "send_mq", "send_pending", "send_ing", "send_wait", "sending", "pending", "queued":
+		return true
+	default:
+		return false
+	}
+}
+
+func checkDingTalkDetail(msgID string, detail MessageDetail) error {
+	if strings.EqualFold(strings.TrimSpace(detail.Status), "send_success") &&
+		detail.SendSuccessCount > 0 &&
+		detail.SendFailedCount == 0 &&
+		detail.UnauthorizedCount == 0 {
+		return nil
+	}
+	return fmt.Errorf(
+		"check dingtalk message %s delivery: status %q, status message %q, error message %q, success %d, failed %d, unauthorized %d",
+		msgID,
+		detail.Status,
+		detail.StatusMsg,
+		detail.ErrorMsg,
+		detail.SendSuccessCount,
+		detail.SendFailedCount,
+		detail.UnauthorizedCount,
+	)
+}
+
+func waitDingTalkStatusPoll(ctx context.Context) error {
+	timer := time.NewTimer(dingTalkStatusPollInterval)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
 }
 
 func (c *DingTalkClient) sendPayload(input SendRequest) (any, error) {

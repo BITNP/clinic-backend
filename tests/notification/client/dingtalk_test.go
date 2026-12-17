@@ -278,6 +278,138 @@ func TestDingTalkClientSendAndCheckStatus(t *testing.T) {
 	}
 }
 
+func TestDingTalkClientSendAndCheckStatusPollsQueuedDelivery(t *testing.T) {
+	var statusCalls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/prod-api/auth/open/platform/getToken":
+			fmt.Fprint(w, `{"code":200,"data":{"access_token":"token-1","expires_in":10}}`)
+		case "/prod-api/msg-center/api/send/msg":
+			fmt.Fprint(w, `{"code":200,"data":{"msgId":"message-1"}}`)
+		case "/prod-api/msg-center/api/get/result":
+			if statusCalls.Add(1) == 1 {
+				fmt.Fprint(w, `{
+					"code":200,
+					"data":{
+						"msgId":"message-1",
+						"status":"send_mq",
+						"statusMsg":"发送到MQ",
+						"detail":[{
+							"platform":"dingTalk",
+							"status":"send_mq",
+							"statusMsg":"发送到MQ",
+							"errorMsg":"",
+							"sendSuccessCount":0,
+							"sendFailedCount":0,
+							"unauthorizedCount":0
+						}]
+					}
+				}`)
+				return
+			}
+			fmt.Fprint(w, `{
+				"code":200,
+				"data":{
+					"msgId":"message-1",
+					"status":"send_mq",
+					"statusMsg":"发送到MQ",
+					"detail":[{
+						"platform":"dingTalk",
+						"status":"send_success",
+						"statusMsg":"发送成功",
+						"errorMsg":"",
+						"sendSuccessCount":1,
+						"sendFailedCount":0,
+						"unauthorizedCount":0
+					}]
+				}
+			}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	client, err := notificationclient.NewDingTalkClient(validDingTalkConfig(server.URL))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sent, status, err := client.SendAndCheckStatus(context.Background(), notificationclient.SendRequest{
+		Receivers: "2026001",
+		Title:     "提醒",
+		Content:   "审核工单",
+	})
+	if err != nil {
+		t.Fatalf("SendAndCheckStatus() error = %v", err)
+	}
+	if sent.MsgID != "message-1" || status.MsgID != "message-1" || len(status.Detail) != 1 {
+		t.Fatalf("sent = %+v, status = %+v", sent, status)
+	}
+	if status.Detail[0].Status != "send_success" || status.Detail[0].SendSuccessCount != 1 {
+		t.Fatalf("status detail = %+v, want send_success", status.Detail[0])
+	}
+	if got := statusCalls.Load(); got != 2 {
+		t.Fatalf("status calls = %d, want 2", got)
+	}
+}
+
+func TestDingTalkClientSendAndCheckStatusReportsPendingTimeout(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/prod-api/auth/open/platform/getToken":
+			fmt.Fprint(w, `{"code":200,"data":{"access_token":"token-1","expires_in":10}}`)
+		case "/prod-api/msg-center/api/send/msg":
+			fmt.Fprint(w, `{"code":200,"data":{"msgId":"message-1"}}`)
+		case "/prod-api/msg-center/api/get/result":
+			fmt.Fprint(w, `{
+				"code":200,
+				"data":{
+					"msgId":"message-1",
+					"status":"send_mq",
+					"statusMsg":"发送到MQ",
+					"detail":[{
+						"platform":"dingTalk",
+						"status":"send_mq",
+						"statusMsg":"发送到MQ",
+						"errorMsg":"",
+						"sendSuccessCount":0,
+						"sendFailedCount":0,
+						"unauthorizedCount":0
+					}]
+				}
+			}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	client, err := notificationclient.NewDingTalkClient(validDingTalkConfig(server.URL))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	_, _, err = client.SendAndCheckStatus(ctx, notificationclient.SendRequest{
+		Receivers: "2026001",
+		Title:     "提醒",
+		Content:   "审核工单",
+	})
+	if err == nil {
+		t.Fatal("SendAndCheckStatus() error = nil, want pending timeout")
+	}
+	for _, want := range []string{"send_mq", "发送到MQ", "delivery still pending"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("error = %q, want containing %q", err, want)
+		}
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("error = %v, want wrapping context deadline exceeded", err)
+	}
+}
+
 func TestDingTalkClientOverridesReceiver(t *testing.T) {
 	var gotReceivers string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
